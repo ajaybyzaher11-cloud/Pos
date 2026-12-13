@@ -1,0 +1,1706 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BarChart3,
+  Bell,
+  BellRing,
+  Check,
+  ClipboardList,
+  Clock,
+  FileText,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  MessageSquare,
+  Package,
+  Plus,
+  RotateCcw,
+  Search,
+  ShoppingCart,
+  Store,
+  Truck,
+  Users,
+  X,
+} from 'lucide-react';
+import { apiFetch, formatMoney, setAuthToken, setUnauthorizedHandler } from './api.ts';
+import { AuthScreen } from './components/AuthScreen.tsx';
+import { DashboardView } from './components/DashboardView.tsx';
+import { InventoryView } from './components/InventoryView.tsx';
+import { InvoicesReturnsDamageView } from './components/InvoicesReturnsDamageView.tsx';
+import { NotesAndChatView } from './components/NotesAndChatView.tsx';
+import { PosView } from './components/PosView.tsx';
+import { PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { ReportsView } from './components/ReportsView.tsx';
+import { SuppliersView } from './components/SuppliersView.tsx';
+import { AvatarSettingsModal, UserAvatar, type AvatarModalTarget } from './components/UserAvatar.tsx';
+import { UsersView } from './components/UsersView.tsx';
+import { NotificationConsentModal, NotificationSoundControls } from './components/NotificationConsentAndSound.tsx';
+import {
+  clearCustomNotificationAudio,
+  getCustomAudioMeta,
+  getNotificationSoundMode,
+  getUserNotifChoice,
+  loadPresentedNotifState,
+  saveCustomNotificationAudio,
+  savePresentedNotifIds,
+  setNotificationSoundMode,
+  setUserNotifChoice,
+  stopCustomNotificationAudio,
+  subscribeCustomAudioPlaying,
+  unlockNotificationAudio,
+  type CustomAudioMeta,
+  type NotificationSoundMode,
+} from './utils/notificationSound.ts';
+import {
+  getNotificationPermissionState,
+  playConfiguredNotificationSound,
+  requestAndSubscribePush,
+  sendTestOsNotification,
+  showOsNotification,
+  syncPushSubscription,
+} from './utils/pushNotifications.ts';
+import {
+  getUserRoleDisplay,
+  type AlertsResponse,
+  type CategoryItem,
+  type ChatAvatarSettings,
+  type ChatUnreadSummary,
+  type DamageLogAdmin,
+  type DamageLogSeller,
+  type DashboardData,
+  type Invoice,
+  type LiveNotification,
+  type NoteItem,
+  type ProductAdmin,
+  type ProductSeller,
+  type PublicUser,
+  type ReturnRequest,
+  type StocktakingRow,
+  type SuppliersDashboardData,
+} from './types.ts';
+
+type TabId =
+  | 'dashboard'
+  | 'pos'
+  | 'inventory'
+  | 'stocktaking'
+  | 'suppliers'
+  | 'invoices'
+  | 'today_sales'
+  | 'returns_damage'
+  | 'reports'
+  | 'notes_chat'
+  | 'users';
+
+export default function App() {
+  const [checkingBootstrap, setCheckingBootstrap] = useState(true);
+  const [needsBootstrap, setNeedsBootstrap] = useState(false);
+  const [user, setUser] = useState<PublicUser | null>(null);
+  const [token, setToken] = useState<string | null>(null);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<TabId>('pos');
+  const [inventorySubTab, setInventorySubTab] = useState<'products' | 'stocktaking' | 'best_sellers'>('products');
+  const [invoicesSubTab, setInvoicesSubTab] = useState<'invoices' | 'supplier_invoices' | 'returns' | 'damage'>('invoices');
+  const [openReturnSignal, setOpenReturnSignal] = useState(0);
+  const [openDamageSignal, setOpenDamageSignal] = useState(0);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [globalSearch, setGlobalSearch] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
+
+  // Live synced state
+  const [dashboard, setDashboard] = useState<DashboardData | null>(null);
+  const [products, setProducts] = useState<(ProductAdmin | ProductSeller)[]>([]);
+  const [categories, setCategories] = useState<CategoryItem[]>([]);
+  const [suppliersData, setSuppliersData] = useState<SuppliersDashboardData | null>(null);
+  const [nextInvoiceNumber, setNextInvoiceNumber] = useState<number>(1001);
+  const [nextProductSku, setNextProductSku] = useState<string>('CB-0001');
+  const [stocktaking, setStocktaking] = useState<StocktakingRow[]>([]);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [returns, setReturns] = useState<ReturnRequest[]>([]);
+  const [damageLogs, setDamageLogs] = useState<(DamageLogAdmin | DamageLogSeller)[]>([]);
+  const [notes, setNotes] = useState<NoteItem[]>([]);
+  const [users, setUsers] = useState<PublicUser[]>([]);
+
+  const [notifications, setNotifications] = useState<LiveNotification[]>([]);
+  const [chatUnread, setChatUnread] = useState<ChatUnreadSummary>({ total_unread: 0, group_unread: 0, by_peer: {} });
+  const [unseenDamageCount, setUnseenDamageCount] = useState<number>(0);
+  const [chatTargetRequest, setChatTargetRequest] = useState<{ peer: number | 'group'; seq: number } | null>(null);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    getNotificationPermissionState()
+  );
+  const [enablingPush, setEnablingPush] = useState(false);
+  const [pushStatusMsg, setPushStatusMsg] = useState<string | null>(null);
+  const [notifConsentOpen, setNotifConsentOpen] = useState(false);
+  const [userNotifChoice, setUserNotifChoiceState] = useState<'accepted' | 'declined' | null>(null);
+  const [soundMode, setSoundMode] = useState<NotificationSoundMode>(() => getNotificationSoundMode());
+  const [customAudioMeta, setCustomAudioMeta] = useState<CustomAudioMeta | null>(() => getCustomAudioMeta());
+  const [isCustomAudioPlaying, setIsCustomAudioPlaying] = useState(false);
+  const [avatarModalOpen, setAvatarModalOpen] = useState(false);
+  const [avatarModalTarget, setAvatarModalTarget] = useState<AvatarModalTarget>('me');
+  const [chatSettings, setChatSettings] = useState<ChatAvatarSettings>({
+    group_avatar_url: null,
+    team_avatar_url: null,
+  });
+  const [toasts, setToasts] = useState<LiveNotification[]>([]);
+  const [syncSignal, setSyncSignal] = useState(0);
+  const [chatSignal, setChatSignal] = useState(0);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const knownNotifIdsRef = useRef<Set<string>>(new Set());
+  const alertsInitializedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    apiFetch<{ needsBootstrap: boolean }>('/api/auth/bootstrap-status')
+      .then((res) => setNeedsBootstrap(res.needsBootstrap))
+      .catch(() => setNeedsBootstrap(false))
+      .finally(() => setCheckingBootstrap(false));
+  }, []);
+
+  const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'ADMIN';
+
+  const presentLiveNotifications = useCallback(
+    (incoming: LiveNotification[], currentUser: PublicUser, opts?: { skipSound?: boolean; forceBanner?: boolean }) => {
+      if (incoming.length === 0) return;
+      const choice = getUserNotifChoice(currentUser.id);
+      if (choice !== 'declined' || opts?.forceBanner) {
+        const addedIds = new Set(incoming.slice(0, 3).map((x) => x.id));
+        setToasts((prev) => {
+          const merged = [...incoming, ...prev];
+          const seen = new Set<string>();
+          return merged
+            .filter((item) => {
+              if (seen.has(item.id)) return false;
+              seen.add(item.id);
+              return true;
+            })
+            .slice(0, 3);
+        });
+        setTimeout(() => {
+          setToasts((prev) => prev.filter((t) => !addedIds.has(t.id)));
+        }, 7500);
+      }
+      if (!opts?.skipSound && choice === 'accepted') {
+        void showOsNotification(incoming[0]);
+      }
+    },
+    []
+  );
+
+  const applyAlertsPayload = useCallback((r: AlertsResponse, currentUser: PublicUser): LiveNotification[] => {
+    setChatUnread(r.chat_unread ?? { total_unread: 0, group_unread: 0, by_peer: {} });
+    setUnseenDamageCount(r.unseen_damage_count ?? 0);
+    const incomingAlerts = r.alerts ?? [];
+
+    setNotifications((prev) => {
+      const livePushOnly = prev.filter((n) => !n.id.startsWith('active-') && !n.id.startsWith('act-'));
+      const merged = [...incomingAlerts, ...livePushOnly];
+      const seen = new Set<string>();
+      return merged
+        .filter((item) => {
+          if (seen.has(item.id)) return false;
+          seen.add(item.id);
+          return true;
+        })
+        .slice(0, 35);
+    });
+
+    if (!alertsInitializedRef.current) {
+      const persisted = loadPresentedNotifState(currentUser.id);
+      for (const id of persisted.ids) {
+        knownNotifIdsRef.current.add(id);
+      }
+      const recentThresholdMs = Date.now() - 10 * 60 * 1000;
+      const newlyArrived = incomingAlerts.filter((a) => {
+        if (knownNotifIdsRef.current.has(a.id)) return false;
+        if (persisted.hasHistory) return true;
+        const ts = Date.parse(a.created_at);
+        return !Number.isNaN(ts) && ts >= recentThresholdMs;
+      });
+      for (const a of incomingAlerts) {
+        knownNotifIdsRef.current.add(a.id);
+      }
+      savePresentedNotifIds(currentUser.id, knownNotifIdsRef.current);
+      alertsInitializedRef.current = true;
+      return newlyArrived;
+    }
+
+    const newlyArrived = incomingAlerts.filter((a) => !knownNotifIdsRef.current.has(a.id));
+    if (newlyArrived.length > 0) {
+      for (const a of newlyArrived) {
+        knownNotifIdsRef.current.add(a.id);
+      }
+      if (knownNotifIdsRef.current.size > 500) {
+        const recentIds = incomingAlerts.map((a) => a.id);
+        knownNotifIdsRef.current = new Set(recentIds);
+      }
+      savePresentedNotifIds(currentUser.id, knownNotifIdsRef.current);
+    }
+    return newlyArrived;
+  }, []);
+
+  const loadAllData = useCallback(
+    async (currentUser: PublicUser, scopes?: string[]) => {
+      const admin = currentUser.role === 'SUPER_ADMIN' || currentUser.role === 'ADMIN';
+      const should = (s: string) => !scopes || scopes.includes(s);
+
+      const tasks: Promise<void>[] = [];
+
+      if (
+        should('products') &&
+        (admin ||
+          currentUser.custom_permissions.can_view_stock ||
+          currentUser.custom_permissions.can_sell ||
+          currentUser.custom_permissions.can_report_damage ||
+          currentUser.custom_permissions.can_request_return)
+      ) {
+        tasks.push(
+          apiFetch<{ products: (ProductAdmin | ProductSeller)[]; next_invoice_number?: number; next_product_sku?: string }>('/api/products')
+            .then((r) => {
+              setProducts(r.products);
+              if (r.next_invoice_number) setNextInvoiceNumber(r.next_invoice_number);
+              if (r.next_product_sku) setNextProductSku(r.next_product_sku);
+            })
+            .catch(() => {})
+        );
+      }
+      if (should('categories') || should('products')) {
+        tasks.push(
+          apiFetch<{ categories: CategoryItem[] }>('/api/categories')
+            .then((r) => setCategories(r.categories ?? []))
+            .catch(() => {})
+        );
+      }
+      if (admin && should('suppliers')) {
+        tasks.push(
+          apiFetch<SuppliersDashboardData>('/api/suppliers')
+            .then((r) => setSuppliersData(r))
+            .catch(() => {})
+        );
+      }
+      if (should('invoices')) {
+        tasks.push(
+          apiFetch<{ invoices: Invoice[] }>('/api/invoices')
+            .then((r) => setInvoices(r.invoices))
+            .catch(() => {})
+        );
+      }
+      if (should('returns') && (admin || currentUser.custom_permissions.can_request_return)) {
+        tasks.push(
+          apiFetch<{ returns: ReturnRequest[] }>('/api/returns')
+            .then((r) => setReturns(r.returns))
+            .catch(() => {})
+        );
+      }
+      if (should('damage') && (admin || currentUser.custom_permissions.can_report_damage)) {
+        tasks.push(
+          apiFetch<{ damage_logs: (DamageLogAdmin | DamageLogSeller)[] }>('/api/damage-logs')
+            .then((r) => setDamageLogs(r.damage_logs))
+            .catch(() => {})
+        );
+      }
+      if (should('notes') && (admin || currentUser.custom_permissions.can_use_notes_chat)) {
+        tasks.push(
+          apiFetch<{ notes: NoteItem[] }>('/api/notes')
+            .then((r) => setNotes(r.notes))
+            .catch(() => {})
+        );
+      }
+      if (should('users') && (admin || currentUser.custom_permissions.can_use_notes_chat)) {
+        tasks.push(
+          apiFetch<{ users: PublicUser[] }>('/api/users')
+            .then((r) => {
+              setUsers(r.users);
+              const refreshedSelf = r.users.find((u) => u.id === currentUser.id);
+              if (refreshedSelf) {
+                setUser((prev) =>
+                  prev && prev.id === refreshedSelf.id
+                    ? {
+                        ...prev,
+                        avatar_url: refreshedSelf.avatar_url ?? null,
+                        job_title: refreshedSelf.job_title ?? null,
+                        ...(refreshedSelf.has_salary !== undefined ? { has_salary: refreshedSelf.has_salary } : {}),
+                        ...(refreshedSelf.has_commission !== undefined ? { has_commission: refreshedSelf.has_commission } : {}),
+                      }
+                    : prev
+                );
+              }
+            })
+            .catch(() => {})
+        );
+      }
+      if (admin && should('dashboard')) {
+        tasks.push(
+          apiFetch<DashboardData>('/api/dashboard')
+            .then((r) => setDashboard(r))
+            .catch(() => {})
+        );
+      }
+      if (admin && should('stocktaking')) {
+        tasks.push(
+          apiFetch<{ rows: StocktakingRow[] }>('/api/stocktaking')
+            .then((r) => setStocktaking(r.rows))
+            .catch(() => {})
+        );
+      }
+      if ((should('chat_settings') || should('chat')) && (admin || currentUser.custom_permissions.can_use_notes_chat)) {
+        tasks.push(
+          apiFetch<ChatAvatarSettings>('/api/chat/settings')
+            .then((r) =>
+              setChatSettings({
+                group_avatar_url: r.group_avatar_url ?? null,
+                team_avatar_url: r.team_avatar_url ?? null,
+              })
+            )
+            .catch(() => {})
+        );
+      }
+      if (!scopes || scopes.some((s) => ['products', 'returns', 'notes', 'damage', 'chat', 'alerts'].includes(s))) {
+        tasks.push(
+          apiFetch<AlertsResponse>('/api/alerts')
+            .then((r) => {
+              const newlyArrived = applyAlertsPayload(r, currentUser);
+              if (newlyArrived.length > 0) {
+                presentLiveNotifications(newlyArrived, currentUser);
+              }
+            })
+            .catch(() => {})
+        );
+      }
+
+      await Promise.all(tasks);
+    },
+    [applyAlertsPayload, presentLiveNotifications]
+  );
+
+  const getDefaultTabForUser = useCallback((u: PublicUser): TabId => {
+    if (u.role === 'SUPER_ADMIN' || u.role === 'ADMIN') return 'dashboard';
+    if (u.custom_permissions.can_sell) return 'pos';
+    if (u.custom_permissions.can_view_stock) return 'inventory';
+    if (u.custom_permissions.can_request_return || u.custom_permissions.can_report_damage) return 'returns_damage';
+    if (u.custom_permissions.can_use_notes_chat) return 'notes_chat';
+    return 'pos';
+  }, []);
+
+  const handleAuthenticated = (authedUser: PublicUser, issuedToken: string) => {
+    knownNotifIdsRef.current.clear();
+    alertsInitializedRef.current = false;
+    setNeedsBootstrap(false);
+    setSessionNotice(null);
+    setToken(issuedToken);
+    setUser(authedUser);
+    setActiveTab(getDefaultTabForUser(authedUser));
+  };
+
+  const handleLogout = useCallback((notice?: string) => {
+    knownNotifIdsRef.current.clear();
+    alertsInitializedRef.current = false;
+    setAuthToken(null);
+    setToken(null);
+    setUser(null);
+    setSessionNotice(typeof notice === 'string' ? notice : null);
+    setDashboard(null);
+    setProducts([]);
+    setCategories([]);
+    setSuppliersData(null);
+    setInvoices([]);
+    setReturns([]);
+    setDamageLogs([]);
+    setNotes([]);
+    setUsers([]);
+    setStocktaking([]);
+    setNotifications([]);
+    setToasts([]);
+    setChatUnread({ total_unread: 0, group_unread: 0, by_peer: {} });
+    setUnseenDamageCount(0);
+    setChatTargetRequest(null);
+    setChatSettings({ group_avatar_url: null, team_avatar_url: null });
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler((msg) => {
+      handleLogout(msg);
+    });
+    return () => {
+      setUnauthorizedHandler(null);
+    };
+  }, [handleLogout]);
+
+  useEffect(() => {
+    const handleFocusIn = (e: FocusEvent) => {
+      const target = e.target;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement
+      ) {
+        if (target.type === 'checkbox' || target.type === 'radio' || target.disabled) return;
+        setTimeout(() => {
+          target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        }, 220);
+      }
+    };
+    document.addEventListener('focusin', handleFocusIn);
+    return () => document.removeEventListener('focusin', handleFocusIn);
+  }, []);
+
+  useEffect(() => {
+    if (!user || !token) return;
+    void loadAllData(user);
+
+    let closedByUser = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const connectWs = () => {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: 'auth', token }));
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data as string) as {
+            type?: string;
+            scopes?: string[];
+            notification?: LiveNotification;
+          };
+          if (msg.type === 'sync' && Array.isArray(msg.scopes)) {
+            void loadAllData(user, msg.scopes);
+            if (
+              msg.scopes.includes('reports') ||
+              msg.scopes.includes('invoices') ||
+              msg.scopes.includes('returns') ||
+              msg.scopes.includes('damage') ||
+              msg.scopes.includes('stocktaking') ||
+              msg.scopes.includes('exchange_rates') ||
+              msg.scopes.includes('expenses')
+            ) {
+              setSyncSignal((n) => n + 1);
+            }
+            if (msg.scopes.includes('chat')) {
+              setChatSignal((n) => n + 1);
+            }
+          } else if (msg.type === 'notification' && msg.notification) {
+            const notif = msg.notification;
+            if (knownNotifIdsRef.current.has(notif.id)) {
+              return;
+            }
+            knownNotifIdsRef.current.add(notif.id);
+            savePresentedNotifIds(user.id, knownNotifIdsRef.current);
+            setNotifications((prev) => [notif, ...prev.filter((x) => x.id !== notif.id)].slice(0, 35));
+            presentLiveNotifications([notif], user);
+          }
+        } catch {
+          // ignore
+        }
+      };
+
+      ws.onclose = (event) => {
+        if (event.code === 4001) {
+          handleLogout('انتهت صلاحية الجلسة، يرجى إعادة تسجيل الدخول');
+          return;
+        }
+        if (!closedByUser) {
+          reconnectTimer = setTimeout(connectWs, 2500);
+        }
+      };
+    };
+
+    connectWs();
+
+    return () => {
+      closedByUser = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      wsRef.current?.close();
+    };
+  }, [user, token, loadAllData, handleLogout, presentLiveNotifications]);
+
+  // Reliable fallback polling & tab wake-up sync so Admin & team never miss sales/returns/damage even if WebSocket drops
+  useEffect(() => {
+    if (!user || !token) return;
+    let cancelled = false;
+    let inFlight = false;
+
+    const pollAlertsAndSync = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
+        const res = await apiFetch<AlertsResponse>('/api/alerts');
+        if (cancelled) return;
+        const newlyArrived = applyAlertsPayload(res, user);
+        if (newlyArrived.length > 0) {
+          presentLiveNotifications(newlyArrived, user);
+          const scopesToRefresh = new Set<string>();
+          let bumpSync = false;
+          let bumpChat = false;
+
+          for (const item of newlyArrived) {
+            if (item.kind === 'SALE') {
+              scopesToRefresh.add('invoices');
+              scopesToRefresh.add('products');
+              scopesToRefresh.add('dashboard');
+              bumpSync = true;
+            } else if (
+              item.kind === 'RETURN_REQUEST' ||
+              item.kind === 'RETURN_APPROVED' ||
+              item.kind === 'RETURN_REJECTED' ||
+              item.kind === 'RETURN_COMPLETED'
+            ) {
+              scopesToRefresh.add('returns');
+              scopesToRefresh.add('invoices');
+              scopesToRefresh.add('products');
+              scopesToRefresh.add('dashboard');
+              bumpSync = true;
+            } else if (item.kind === 'DAMAGE') {
+              scopesToRefresh.add('damage');
+              scopesToRefresh.add('products');
+              scopesToRefresh.add('dashboard');
+              bumpSync = true;
+            } else if (item.kind === 'LOW_STOCK') {
+              scopesToRefresh.add('products');
+              scopesToRefresh.add('dashboard');
+            } else if (item.kind === 'NOTE') {
+              scopesToRefresh.add('notes');
+            } else if (item.kind === 'CHAT') {
+              bumpChat = true;
+            }
+          }
+
+          if (scopesToRefresh.size > 0) {
+            void loadAllData(user, Array.from(scopesToRefresh));
+          }
+          if (bumpSync) {
+            setSyncSignal((n) => n + 1);
+          }
+          if (bumpChat) {
+            setChatSignal((n) => n + 1);
+          }
+        }
+      } catch {
+        // ignore transient poll errors
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void pollAlertsAndSync();
+    }, 3500);
+
+    const onWindowFocus = () => {
+      void pollAlertsAndSync();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void pollAlertsAndSync();
+      }
+    };
+
+    window.addEventListener('focus', onWindowFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onWindowFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [user, token, applyAlertsPayload, presentLiveNotifications, loadAllData]);
+
+  const handleAcknowledgeNote = async (noteId: number) => {
+    if (!user) return;
+    try {
+      await apiFetch(`/api/notes/${noteId}/read`, { method: 'POST' });
+      await loadAllData(user, ['notes', 'alerts']);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleMarkDamageSeen = useCallback(async () => {
+    if (!user || !isAdmin) return;
+    try {
+      await apiFetch('/api/damage-logs/mark-seen', { method: 'POST' });
+      await loadAllData(user, ['alerts']);
+    } catch {
+      // ignore
+    }
+  }, [user, isAdmin, loadAllData]);
+
+  const unreadAdminNotes = useMemo(() => {
+    if (!user || isAdmin) return [];
+    return notes.filter(
+      (n) =>
+        (n.author_role === 'SUPER_ADMIN' || n.author_role === 'ADMIN') &&
+        !n.read_by_current_user &&
+        (n.target_user_id === null || n.target_user_id === user.id)
+    );
+  }, [notes, user, isAdmin]);
+
+  const unreadNotesCount = useMemo(() => {
+    if (!user) return 0;
+    if (isAdmin) {
+      return notes.filter((n) => n.author_id !== user.id && !n.read_by_current_user).length;
+    }
+    return unreadAdminNotes.length;
+  }, [notes, user, isAdmin, unreadAdminNotes.length]);
+
+  const searchResults = useMemo(() => {
+    const q = globalSearch.trim().toLowerCase();
+    if (!q) return { products: [], invoices: [] };
+    const matchedProducts = products
+      .filter(
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          (p.sku && p.sku.toLowerCase().includes(q)) ||
+          (p.barcode && p.barcode.toLowerCase().includes(q))
+      )
+      .slice(0, 5);
+    const matchedInvoices = invoices
+      .filter(
+        (inv) =>
+          String(inv.invoice_number).includes(q) ||
+          inv.seller_name.toLowerCase().includes(q) ||
+          inv.items.some((it) => it.product_name_snapshot.toLowerCase().includes(q))
+      )
+      .slice(0, 5);
+    return { products: matchedProducts, invoices: matchedInvoices };
+  }, [globalSearch, products, invoices]);
+
+  const pendingReturnsCount = useMemo(
+    () => returns.filter((r) => r.status === 'PENDING' || (r.status === 'APPROVED' && !isAdmin)).length,
+    [returns, isAdmin]
+  );
+
+  const notesChatBadge = unreadNotesCount + (chatUnread?.total_unread ?? 0);
+  const invoicesBadge = pendingReturnsCount + (isAdmin ? unseenDamageCount : 0);
+  const orderedSuppliersBadge = suppliersData?.totals.ordered_shipments_count ?? 0;
+
+  const navItems = useMemo(() => {
+    if (!user) return [];
+    if (isAdmin) {
+      return [
+        { id: 'dashboard' as TabId, label: 'لوحة التحكم', icon: LayoutDashboard, badge: 0 },
+        { id: 'pos' as TabId, label: 'شاشة البيع السريع', icon: ShoppingCart, badge: 0 },
+        { id: 'inventory' as TabId, label: 'الأصناف والمخزون', icon: Package, badge: 0 },
+        { id: 'stocktaking' as TabId, label: 'الجرد الشامل', icon: ClipboardList, badge: 0 },
+        { id: 'suppliers' as TabId, label: 'الموردين والتجار', icon: Truck, badge: orderedSuppliersBadge },
+        { id: 'invoices' as TabId, label: 'الفواتير والاسترجاع والهالك', icon: FileText, badge: invoicesBadge },
+        { id: 'reports' as TabId, label: 'التقرير اليومي والعمولات', icon: BarChart3, badge: 0 },
+        { id: 'notes_chat' as TabId, label: 'الملاحظات والدردشة الفورية', icon: MessageSquare, badge: notesChatBadge },
+        { id: 'users' as TabId, label: 'الحسابات والصلاحيات', icon: Users, badge: 0 },
+      ];
+    }
+    const items: Array<{ id: TabId; label: string; icon: typeof ShoppingCart; badge: number }> = [];
+    if (user.custom_permissions.can_sell) {
+      items.push({ id: 'pos', label: 'شاشة البيع السريع', icon: ShoppingCart, badge: 0 });
+    }
+    if (user.custom_permissions.can_view_stock) {
+      items.push({ id: 'inventory', label: 'المخزون الحالي', icon: Package, badge: 0 });
+    }
+    if (user.custom_permissions.can_request_return || user.custom_permissions.can_report_damage) {
+      items.push({ id: 'returns_damage', label: 'المرتجعات والهالك', icon: RotateCcw, badge: pendingReturnsCount });
+    }
+    if (user.custom_permissions.can_sell) {
+      items.push({ id: 'today_sales', label: 'تاريخ مبيعات اليوم', icon: Clock, badge: 0 });
+    }
+    if (user.custom_permissions.can_use_notes_chat) {
+      items.push({ id: 'notes_chat', label: 'الملاحظات والدردشة الفورية', icon: MessageSquare, badge: notesChatBadge });
+    }
+    return items;
+  }, [user, isAdmin, invoicesBadge, pendingReturnsCount, notesChatBadge, orderedSuppliersBadge]);
+
+  useEffect(() => {
+    if (!user || navItems.length === 0) return;
+    if (!navItems.some((item) => item.id === activeTab)) {
+      setActiveTab(getDefaultTabForUser(user));
+    }
+  }, [user, navItems, activeTab, getDefaultTabForUser]);
+
+  const selectNavTab = (id: TabId) => {
+    if (id === 'inventory') {
+      setInventorySubTab('products');
+    } else if (id === 'stocktaking') {
+      setInventorySubTab('stocktaking');
+    } else if (id === 'today_sales') {
+      setInvoicesSubTab('invoices');
+    } else if (id === 'returns_damage') {
+      setInvoicesSubTab(user?.custom_permissions.can_request_return ? 'returns' : 'damage');
+    }
+    setActiveTab(id);
+    setMobileMenuOpen(false);
+  };
+
+  const handleNotificationClick = useCallback(
+    (n: LiveNotification) => {
+      setNotifOpen(false);
+      setMobileMenuOpen(false);
+      setToasts((prev) => prev.filter((t) => t.id !== n.id));
+
+      if (n.kind === 'CHAT') {
+        if (n.peer_id !== undefined) {
+          setChatTargetRequest((prev) => ({ peer: n.peer_id!, seq: (prev?.seq ?? 0) + 1 }));
+        }
+        setActiveTab('notes_chat');
+        return;
+      }
+
+      if (n.kind === 'NOTE') {
+        setActiveTab('notes_chat');
+        return;
+      }
+
+      if (n.kind === 'DAMAGE') {
+        setInvoicesSubTab('damage');
+        setActiveTab(isAdmin ? 'invoices' : 'returns_damage');
+        return;
+      }
+
+      if (n.kind === 'SALE') {
+        setInvoicesSubTab('invoices');
+        setActiveTab(isAdmin ? 'invoices' : user?.custom_permissions.can_sell ? 'today_sales' : 'pos');
+        return;
+      }
+
+      if (
+        n.kind === 'RETURN_REQUEST' ||
+        n.kind === 'RETURN_APPROVED' ||
+        n.kind === 'RETURN_REJECTED' ||
+        n.kind === 'RETURN_COMPLETED'
+      ) {
+        setInvoicesSubTab('returns');
+        setActiveTab(isAdmin ? 'invoices' : 'returns_damage');
+        if (n.kind === 'RETURN_COMPLETED' || n.kind === 'RETURN_REJECTED') {
+          setNotifications((prev) => prev.filter((x) => x.id !== n.id));
+        }
+        return;
+      }
+
+      if (n.kind === 'LOW_STOCK') {
+        setInventorySubTab('products');
+        setActiveTab(
+          isAdmin || user?.custom_permissions.can_view_stock
+            ? 'inventory'
+            : user?.custom_permissions.can_sell
+              ? 'pos'
+              : 'notes_chat'
+        );
+      }
+    },
+    [isAdmin, user]
+  );
+
+  // Sync Web Push subscription automatically when already granted & handle OS notification deep-links
+  useEffect(() => {
+    if (!user || !token) return;
+    setNotifPermission(getNotificationPermissionState());
+    if (getNotificationPermissionState() === 'granted') {
+      void syncPushSubscription();
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const notifKind = params.get('notifKind') as LiveNotification['kind'] | null;
+    const peerParam = params.get('peerId');
+    if (notifKind) {
+      const peerVal: number | 'group' | undefined =
+        peerParam === 'group'
+          ? 'group'
+          : peerParam && !Number.isNaN(Number(peerParam))
+            ? Number(peerParam)
+            : undefined;
+      handleNotificationClick({
+        id: `url-${Date.now()}`,
+        kind: notifKind,
+        title: '',
+        message: '',
+        created_at: new Date().toISOString(),
+        peer_id: peerVal,
+      });
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, [user, token, handleNotificationClick]);
+
+  useEffect(() => {
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'NOTIFICATION_CLICK' && event.data.notification) {
+        handleNotificationClick(event.data.notification as LiveNotification);
+      }
+    };
+    const onCustomNotifClick = (event: Event) => {
+      const detail = (event as CustomEvent<LiveNotification>).detail;
+      if (detail) handleNotificationClick(detail);
+    };
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+    window.addEventListener('cb-notif-click', onCustomNotifClick);
+    return () => {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+      window.removeEventListener('cb-notif-click', onCustomNotifClick);
+    };
+  }, [handleNotificationClick]);
+
+  useEffect(() => {
+    return subscribeCustomAudioPlaying(setIsCustomAudioPlaying);
+  }, []);
+
+  useEffect(() => {
+    if (!user) {
+      setNotifConsentOpen(false);
+      setUserNotifChoiceState(null);
+      return;
+    }
+    const existingChoice = getUserNotifChoice(user.id);
+    setUserNotifChoiceState(existingChoice);
+    if (existingChoice === null) {
+      setNotifConsentOpen(true);
+    } else {
+      setNotifConsentOpen(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    const unlockOnGesture = () => {
+      unlockNotificationAudio();
+    };
+    window.addEventListener('pointerdown', unlockOnGesture, { passive: true });
+    window.addEventListener('keydown', unlockOnGesture);
+    return () => {
+      window.removeEventListener('pointerdown', unlockOnGesture);
+      window.removeEventListener('keydown', unlockOnGesture);
+    };
+  }, [user]);
+
+  const handleChangeSoundMode = (nextMode: NotificationSoundMode) => {
+    setSoundMode(nextMode);
+    setNotificationSoundMode(nextMode);
+  };
+
+  const handleUploadCustomAudio = async (file: File) => {
+    const meta = await saveCustomNotificationAudio(file);
+    setCustomAudioMeta(meta);
+    setSoundMode('custom');
+  };
+
+  const handleClearCustomAudio = async () => {
+    await clearCustomNotificationAudio();
+    setCustomAudioMeta(null);
+    setSoundMode(getNotificationSoundMode());
+  };
+
+  const handleEnableOsNotifications = async (playConfirmation = true) => {
+    unlockNotificationAudio();
+    if (playConfirmation) {
+      void playConfiguredNotificationSound();
+    }
+    if (user) {
+      setUserNotifChoice(user.id, 'accepted');
+      setUserNotifChoiceState('accepted');
+    }
+    setEnablingPush(true);
+    setPushStatusMsg(null);
+    try {
+      const result = await requestAndSubscribePush();
+      setNotifPermission(result.permission);
+      const welcomeNotif: LiveNotification = {
+        id: `welcome-notif-${Date.now()}`,
+        kind: 'NOTE',
+        title: 'تم تفعيل الإشعارات — بازار كليوباترا',
+        message: 'ستصلك تنبيهات الدردشة والملاحظات وعمليات البيع والهالك والاسترجاع فوراً بالصوت.',
+        created_at: new Date().toISOString(),
+      };
+      if (playConfirmation && user) {
+        presentLiveNotifications([welcomeNotif], user, { skipSound: true, forceBanner: true });
+      }
+      if (result.permission === 'granted') {
+        setPushStatusMsg(
+          result.subscribed
+            ? 'تم تفعيل إشعارات الهاتف والجهاز بالصوت بنجاح.'
+            : result.reason ?? 'تم تفعيل الإشعارات المنبثقة والصوت بنجاح.'
+        );
+      } else {
+        setPushStatusMsg(result.reason ?? 'تم تفعيل النوافذ المنبثقة والصوت داخل التطبيق.');
+      }
+    } finally {
+      setEnablingPush(false);
+    }
+  };
+
+  const handleAcceptConsentPrompt = async () => {
+    unlockNotificationAudio();
+    void playConfiguredNotificationSound();
+    if (user) {
+      setUserNotifChoice(user.id, 'accepted');
+      setUserNotifChoiceState('accepted');
+      const welcomeNotif: LiveNotification = {
+        id: `welcome-notif-${Date.now()}`,
+        kind: 'NOTE',
+        title: 'تم تفعيل الإشعارات — بازار كليوباترا',
+        message: 'ستصلك تنبيهات البيع والاسترجاع والهالك والملاحظات والدردشة فوراً بالصوت.',
+        created_at: new Date().toISOString(),
+      };
+      presentLiveNotifications([welcomeNotif], user, { skipSound: true, forceBanner: true });
+    }
+    setNotifConsentOpen(false);
+    void handleEnableOsNotifications(false);
+  };
+
+  const handleDeclineConsentPrompt = () => {
+    if (user) {
+      setUserNotifChoice(user.id, 'declined');
+      setUserNotifChoiceState('declined');
+    }
+    setNotifConsentOpen(false);
+  };
+
+  const handleSendTestPush = async () => {
+    unlockNotificationAudio();
+    void playConfiguredNotificationSound();
+    if (user) {
+      presentLiveNotifications(
+        [
+          {
+            id: `local-test-${Date.now()}`,
+            kind: 'NOTE',
+            title: 'إشعار تجريبي — بازار كليوباترا',
+            message: 'الإشعارات المنبثقة والصوت مفعّلان ويعملان بنجاح الآن.',
+            created_at: new Date().toISOString(),
+          },
+        ],
+        user,
+        { skipSound: true, forceBanner: true }
+      );
+    }
+    setEnablingPush(true);
+    setPushStatusMsg(null);
+    try {
+      const res = await sendTestOsNotification();
+      if (res.sentViaPush || res.shownLocally) {
+        setPushStatusMsg('تم إرسال إشعار تجريبي وتشغيل الصوت الآن.');
+      } else {
+        setPushStatusMsg('تم إظهار الإشعار المنبثق وتشغيل الصوت التجريبي.');
+      }
+    } finally {
+      setEnablingPush(false);
+    }
+  };
+
+  if (checkingBootstrap) {
+    return (
+      <div className="min-h-screen bg-[#F6F5F0] flex items-center justify-center text-sm text-[#132238]">
+        جاري تهيئة النظام...
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <AuthScreen
+        needsBootstrap={needsBootstrap}
+        sessionNotice={sessionNotice}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+
+  const todayFormatted = new Date().toLocaleDateString('ar-EG', {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
+
+  const roleLabel = getUserRoleDisplay(user);
+
+  const isInvoicesSection = activeTab === 'invoices' || activeTab === 'today_sales' || activeTab === 'returns_damage';
+  const isInventorySection = activeTab === 'inventory' || activeTab === 'stocktaking';
+
+  const breadcrumbMap: Record<TabId, string> = {
+    dashboard: 'لوحة التحكم > الرئيسية',
+    pos: 'نقاط البيع > شاشة البيع السريع (الكاشير)',
+    inventory: 'إدارة المخزون > الأصناف والمخزون',
+    stocktaking: 'إدارة المخزون > الجرد الشامل',
+    suppliers: 'إدارة المشتريات > الموردين والتجار وحركة البضائع',
+    invoices: 'العمليات > الفواتير والاسترجاع والهالك',
+    today_sales: 'المبيعات > تاريخ مبيعات اليوم',
+    returns_damage: 'العمليات > المرتجعات والهالك',
+    reports: 'التقارير > التقرير اليومي والعمولات',
+    notes_chat: 'التواصل > الملاحظات والدردشة الفورية',
+    users: 'الإدارة > الحسابات والصلاحيات',
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F6F5F0] flex overflow-x-hidden">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex w-64 bg-[#132238] text-white flex-col justify-between shrink-0 lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto">
+        <div>
+          <div className="px-5 py-6 border-b border-white/10 flex items-center gap-3">
+            <div className="w-10 h-10 rounded-lg bg-[#C89B3C]/20 border border-[#C89B3C]/40 flex items-center justify-center text-[#E5BD67] shrink-0">
+              <Store className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-base font-bold truncate">كليوباترا</div>
+              <div className="text-[11px] text-slate-300 truncate">نظام إدارة المبيعات والمخزون</div>
+            </div>
+          </div>
+
+          <nav className="p-3 space-y-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => selectNavTab(item.id)}
+                  className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                    active ? 'bg-[#C89B3C] text-[#132238] font-bold' : 'text-slate-200 hover:bg-white/10'
+                  }`}
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.badge > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold font-mono-num shrink-0 ${
+                        active ? 'bg-[#132238] text-white' : 'bg-[#C89B3C] text-[#132238]'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="p-4 border-t border-white/10 space-y-3">
+          <button
+            type="button"
+            onClick={() => {
+              setAvatarModalTarget('me');
+              setAvatarModalOpen(true);
+            }}
+            className="w-full flex items-center gap-2.5 text-right rounded-lg p-1.5 hover:bg-white/10 transition-colors cursor-pointer"
+            title="تغيير صورة الحساب"
+          >
+            <UserAvatar
+              name={user.name}
+              avatarUrl={user.avatar_url}
+              size="sm"
+              hasChatAlert={(chatUnread?.total_unread ?? 0) > 0}
+              hasNoteAlert={unreadNotesCount > 0}
+              badgeCount={notesChatBadge}
+            />
+            <div className="text-xs min-w-0 flex-1">
+              <div className="font-bold text-white truncate">{user.name}</div>
+              <div className="text-slate-400 truncate">{roleLabel} · تغيير الصورة</div>
+            </div>
+          </button>
+          <PWAInstallButton variant="sidebar" />
+          <button
+            type="button"
+            onClick={() => handleLogout()}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-semibold text-white cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            تسجيل الخروج
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div className="w-72 max-w-[85vw] bg-[#132238] text-white flex flex-col justify-between p-4 overflow-y-auto">
+            <div>
+              <div className="flex items-center justify-between pb-4 border-b border-white/10">
+                <span className="font-bold text-base">بازار كليوباترا</span>
+                <button onClick={() => setMobileMenuOpen(false)} className="text-slate-300 p-1">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <nav className="mt-4 space-y-1">
+                {navItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => selectNavTab(item.id)}
+                      className={`w-full flex items-center justify-between gap-2 px-3.5 py-3 rounded-lg text-sm font-medium cursor-pointer ${
+                        active ? 'bg-[#C89B3C] text-[#132238] font-bold' : 'text-slate-200 hover:bg-white/10'
+                      }`}
+                    >
+                      <span className="flex items-center gap-3 min-w-0">
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {item.badge > 0 && (
+                        <span
+                          className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold font-mono-num shrink-0 ${
+                            active ? 'bg-[#132238] text-white' : 'bg-[#C89B3C] text-[#132238]'
+                          }`}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
+            <div className="pt-4 space-y-2.5 border-t border-white/10 mt-4">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setAvatarModalTarget('me');
+                  setAvatarModalOpen(true);
+                }}
+                className="w-full flex items-center gap-2.5 text-right rounded-lg p-1.5 hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                <UserAvatar
+                  name={user.name}
+                  avatarUrl={user.avatar_url}
+                  size="sm"
+                  hasChatAlert={(chatUnread?.total_unread ?? 0) > 0}
+                  hasNoteAlert={unreadNotesCount > 0}
+                  badgeCount={notesChatBadge}
+                />
+                <div className="text-xs min-w-0 flex-1">
+                  <div className="font-bold text-white truncate">{user.name}</div>
+                  <div className="text-slate-400 truncate">{roleLabel} · تغيير الصورة</div>
+                </div>
+              </button>
+              <PWAInstallButton variant="sidebar" />
+              <button
+                type="button"
+                onClick={() => handleLogout()}
+                className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg bg-white/10 text-xs font-semibold text-white cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                تسجيل الخروج
+              </button>
+            </div>
+          </div>
+          <div className="flex-1 bg-black/40" onClick={() => setMobileMenuOpen(false)} />
+        </div>
+      )}
+
+      {/* Main Content */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top Header */}
+        <header className="bg-white border-b border-[#E5E1D8] px-4 lg:px-6 py-3 flex items-center justify-between gap-3 sticky top-0 z-30">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-2 rounded-lg border border-[#E5E1D8] text-[#132238] shrink-0"
+              aria-label="القائمة"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="text-sm font-bold text-[#132238] truncate">
+              {navItems.find((n) => n.id === activeTab)?.label ?? 'بازار كليوباترا'}
+            </div>
+            <span className="hidden xl:inline text-slate-300">|</span>
+            <span className="hidden xl:inline text-xs text-slate-500 whitespace-nowrap">{todayFormatted}</span>
+          </div>
+
+          {/* Desktop Global Search Bar */}
+          <div className="relative hidden md:block flex-1 max-w-sm">
+            <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={globalSearch}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
+              onChange={(e) => setGlobalSearch(e.target.value)}
+              placeholder="بحث عن منتج، كود، أو رقم فاتورة..."
+              className="w-full pr-9 pl-3 py-1.5 bg-[#FAF8F3] border border-[#E5E1D8] rounded-lg text-xs text-[#132238] focus:outline-none focus:border-[#132238]"
+            />
+            {searchFocused && globalSearch.trim().length > 0 && (
+              <div className="absolute right-0 left-0 mt-1.5 bg-white border border-[#E5E1D8] rounded-xl shadow-lg z-40 overflow-hidden max-h-80 overflow-y-auto">
+                {searchResults.products.length === 0 && searchResults.invoices.length === 0 ? (
+                  <div className="p-4 text-center text-xs text-slate-500">لا توجد نتائج مطابقة</div>
+                ) : (
+                  <div className="divide-y divide-[#F0EDE6]">
+                    {searchResults.products.map((p) => (
+                      <button
+                        key={`sp-${p.id}`}
+                        type="button"
+                        onMouseDown={() => {
+                          setGlobalSearch('');
+                          setInventorySubTab('products');
+                          setActiveTab(isAdmin ? 'inventory' : 'pos');
+                        }}
+                        className="w-full text-right px-3.5 py-2.5 hover:bg-[#FAF8F3] flex items-center justify-between gap-2 text-xs cursor-pointer"
+                      >
+                        <span className="font-semibold text-[#132238] truncate">
+                          صنف: {p.name} {p.sku ? `(${p.sku})` : ''}
+                        </span>
+                        <span className="font-mono-num text-slate-500 shrink-0">
+                          {p.stock_quantity !== null ? `${p.stock_quantity} قطعة` : p.in_stock ? 'متوفر' : 'نفد'}
+                        </span>
+                      </button>
+                    ))}
+                    {searchResults.invoices.map((inv) => (
+                      <button
+                        key={`si-${inv.id}`}
+                        type="button"
+                        onMouseDown={() => {
+                          setGlobalSearch('');
+                          setInvoicesSubTab('invoices');
+                          setActiveTab(isAdmin ? 'invoices' : 'today_sales');
+                        }}
+                        className="w-full text-right px-3.5 py-2.5 hover:bg-[#FAF8F3] flex items-center justify-between gap-2 text-xs cursor-pointer"
+                      >
+                        <span className="font-semibold text-[#132238] truncate">
+                          فاتورة #{inv.invoice_number} — {inv.seller_name}
+                        </span>
+                        <span className="font-mono-num text-slate-600 shrink-0">
+                          {inv.currency_name} · {formatMoney(inv.net_total, inv.currency_symbol)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <PWAInstallButton variant="header" />
+
+            {isAdmin && activeTab !== 'pos' && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('pos')}
+                className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#C89B3C] hover:bg-[#b88d32] text-[#132238] text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>فاتورة جديدة</span>
+              </button>
+            )}
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setNotifOpen((o) => !o)}
+                className="relative p-2 rounded-lg border border-[#E5E1D8] hover:border-[#C89B3C] text-[#132238] cursor-pointer"
+                aria-label="الإشعارات"
+              >
+                <Bell className="w-4 h-4" />
+                {notifications.length > 0 && (
+                  <span className="absolute -top-1 -left-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center font-mono-num">
+                    {notifications.length}
+                  </span>
+                )}
+              </button>
+
+              {notifOpen && (
+                <div className="fixed sm:absolute left-3 sm:left-0 top-14 sm:top-auto sm:mt-2 w-[min(22rem,calc(100vw-1.5rem))] bg-white border border-[#E5E1D8] rounded-xl shadow-lg z-50 overflow-hidden">
+                  <div className="px-4 py-2.5 border-b border-[#E5E1D8] flex items-center justify-between bg-[#FAF8F3]">
+                    <span className="text-xs font-bold text-[#132238]">الإشعارات والتنبيهات النشطة</span>
+                    {notifications.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNotifications([]);
+                          void apiFetch('/api/alerts/clear', { method: 'POST' }).catch(() => {});
+                        }}
+                        className="text-[11px] text-slate-500 hover:text-[#132238] cursor-pointer"
+                      >
+                        إخفاء الكل
+                      </button>
+                    )}
+                  </div>
+
+                  {/* External Phone & Desktop OS Push & Sound Control Strip */}
+                  <div className="px-3.5 py-2.5 border-b border-[#E5E1D8] bg-[#FAF8F3]/60 space-y-1.5">
+                    {userNotifChoice !== 'accepted' ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={enablingPush}
+                          onClick={() => void handleEnableOsNotifications(true)}
+                          className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#132238] hover:bg-[#1C3150] text-white text-[11px] font-bold disabled:opacity-60 cursor-pointer"
+                        >
+                          <BellRing className="w-3.5 h-3.5 text-[#E5BD67]" />
+                          <span>{enablingPush ? 'جاري التفعيل...' : 'تفعيل النوافذ المنبثقة والصوت'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNotifOpen(false);
+                            setNotifConsentOpen(true);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-white border border-[#D8D3C8] hover:border-[#132238] text-[#132238] text-[11px] font-semibold cursor-pointer shrink-0"
+                        >
+                          إعداد
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-semibold text-emerald-700">
+                          {notifPermission === 'granted'
+                            ? '✓ إشعارات الجهاز والصوت مفعّلة'
+                            : '✓ النوافذ المنبثقة والصوت مفعّلة'}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={enablingPush}
+                          onClick={() => void handleSendTestPush()}
+                          className="px-2.5 py-1 rounded-md bg-white border border-[#D8D3C8] hover:border-[#132238] text-[#132238] font-semibold cursor-pointer shrink-0"
+                        >
+                          تجربة الإشعار والصوت
+                        </button>
+                      </div>
+                    )}
+                    {pushStatusMsg && (
+                      <div className="text-[11px] text-[#132238] font-medium">{pushStatusMsg}</div>
+                    )}
+
+                    <NotificationSoundControls
+                      soundMode={soundMode}
+                      customAudioMeta={customAudioMeta}
+                      isCustomPlaying={isCustomAudioPlaying}
+                      onChangeSoundMode={handleChangeSoundMode}
+                      onUploadCustomAudio={handleUploadCustomAudio}
+                      onClearCustomAudio={handleClearCustomAudio}
+                    />
+                  </div>
+
+                  <div className="max-h-72 overflow-y-auto divide-y divide-[#F0EDE6]">
+                    {notifications.length === 0 ? (
+                      <div className="p-5 text-center text-xs text-slate-500">لا توجد تنبيهات نشطة حالياً</div>
+                    ) : (
+                      notifications.map((n) => (
+                        <button
+                          key={n.id}
+                          type="button"
+                          onClick={() => handleNotificationClick(n)}
+                          className="w-full text-right p-3 text-xs space-y-1 hover:bg-[#FAF8F3] transition-colors cursor-pointer block"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-[#132238]">{n.title}</span>
+                            <span className="text-[10px] font-semibold text-[#9A7222] shrink-0">عرض ←</span>
+                          </div>
+                          <div className="text-slate-600 line-clamp-2">{n.message}</div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setAvatarModalTarget('me');
+                setAvatarModalOpen(true);
+              }}
+              className="flex items-center gap-2 rounded-lg p-1 hover:bg-[#FAF8F3] transition-colors cursor-pointer"
+              title="صورة الحساب الشخصي"
+            >
+              <UserAvatar
+                name={user.name}
+                avatarUrl={user.avatar_url}
+                size="sm"
+                hasChatAlert={(chatUnread?.total_unread ?? 0) > 0}
+                hasNoteAlert={unreadNotesCount > 0}
+                badgeCount={notesChatBadge}
+              />
+              <div className="text-left hidden sm:block">
+                <div className="text-xs font-bold text-[#132238]">{user.name}</div>
+                <div className="text-[11px] text-slate-500">{roleLabel}</div>
+              </div>
+            </button>
+          </div>
+        </header>
+
+        {/* Viewport Workspace */}
+        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto space-y-4">
+          {/* Breadcrumb Trail (SRS Figures 1-4) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+            <span>{breadcrumbMap[activeTab]}</span>
+            <span className="lg:hidden">{todayFormatted}</span>
+          </div>
+
+          {/* Mobile Search Bar (visible on mobile < md) */}
+          <div className="relative md:hidden">
+            <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={globalSearch}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
+              onChange={(e) => setGlobalSearch(e.target.value)}
+              placeholder="بحث عن منتج، كود، أو رقم فاتورة..."
+              className="w-full pr-9 pl-3 py-2 bg-white border border-[#E5E1D8] rounded-xl text-xs text-[#132238] focus:outline-none focus:border-[#132238]"
+            />
+            {searchFocused && globalSearch.trim().length > 0 && (
+              <div className="absolute right-0 left-0 mt-1.5 bg-white border border-[#E5E1D8] rounded-xl shadow-lg z-40 overflow-hidden max-h-72 overflow-y-auto">
+                {searchResults.products.length === 0 && searchResults.invoices.length === 0 ? (
+                  <div className="p-4 text-center text-xs text-slate-500">لا توجد نتائج مطابقة</div>
+                ) : (
+                  <div className="divide-y divide-[#F0EDE6]">
+                    {searchResults.products.map((p) => (
+                      <button
+                        key={`msp-${p.id}`}
+                        type="button"
+                        onMouseDown={() => {
+                          setGlobalSearch('');
+                          setInventorySubTab('products');
+                          setActiveTab(isAdmin ? 'inventory' : 'pos');
+                        }}
+                        className="w-full text-right px-3.5 py-2.5 hover:bg-[#FAF8F3] flex items-center justify-between gap-2 text-xs cursor-pointer"
+                      >
+                        <span className="font-semibold text-[#132238] truncate">
+                          صنف: {p.name} {p.sku ? `(${p.sku})` : ''}
+                        </span>
+                        <span className="font-mono-num text-slate-500 shrink-0">
+                          {p.stock_quantity !== null ? `${p.stock_quantity} قطعة` : p.in_stock ? 'متوفر' : 'نفد'}
+                        </span>
+                      </button>
+                    ))}
+                    {searchResults.invoices.map((inv) => (
+                      <button
+                        key={`msi-${inv.id}`}
+                        type="button"
+                        onMouseDown={() => {
+                          setGlobalSearch('');
+                          setInvoicesSubTab('invoices');
+                          setActiveTab(isAdmin ? 'invoices' : 'today_sales');
+                        }}
+                        className="w-full text-right px-3.5 py-2.5 hover:bg-[#FAF8F3] flex items-center justify-between gap-2 text-xs cursor-pointer"
+                      >
+                        <span className="font-semibold text-[#132238] truncate">
+                          فاتورة #{inv.invoice_number} — {inv.seller_name}
+                        </span>
+                        <span className="font-mono-num text-slate-600 shrink-0">
+                          {inv.currency_name} · {formatMoney(inv.net_total, inv.currency_symbol)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Pinned Unread Admin Operational Notes Banner across ALL Seller screens (SRS 3.5) */}
+          {!isAdmin && unreadAdminNotes.length > 0 && (
+            <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 space-y-2.5">
+              {unreadAdminNotes.map((n) => (
+                <div key={n.id} className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-sm text-[#132238]">
+                    <span className="font-bold">توجيه من الإدارة ({n.author_name}): </span>
+                    <span>{n.content}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleAcknowledgeNote(n.id)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#132238] text-white text-xs font-semibold rounded-lg hover:bg-[#1C3150] cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    تم الاطلاع
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {activeTab === 'dashboard' && isAdmin && (
+            <DashboardView
+              data={dashboard}
+              loading={false}
+              onNavigate={(tab) => {
+                if (tab === 'returns') {
+                  setInvoicesSubTab('returns');
+                  setActiveTab('invoices');
+                } else if (tab === 'stocktaking') {
+                  setInventorySubTab('stocktaking');
+                  setActiveTab('stocktaking');
+                } else if (tab === 'best_sellers') {
+                  setInventorySubTab('best_sellers');
+                  setActiveTab('inventory');
+                } else if (tab === 'inventory') {
+                  setInventorySubTab('products');
+                  setActiveTab('inventory');
+                } else {
+                  setActiveTab(tab as TabId);
+                }
+              }}
+            />
+          )}
+
+          {activeTab === 'pos' && (
+            <PosView
+              user={user}
+              products={products}
+              nextInvoiceNumber={nextInvoiceNumber}
+              onRefresh={() => loadAllData(user)}
+              onOpenReturns={() => {
+                setInvoicesSubTab('returns');
+                setOpenReturnSignal((n) => n + 1);
+                setActiveTab(isAdmin ? 'invoices' : 'returns_damage');
+              }}
+              onOpenDamage={() => {
+                setInvoicesSubTab('damage');
+                setOpenDamageSignal((n) => n + 1);
+                setActiveTab(isAdmin ? 'invoices' : 'returns_damage');
+              }}
+            />
+          )}
+
+          {isInventorySection && (
+            <InventoryView
+              user={user}
+              initialSubTab={inventorySubTab}
+              products={products}
+              categories={categories}
+              nextProductSku={nextProductSku}
+              stocktaking={stocktaking}
+              returns={returns}
+              damageLogs={damageLogs}
+              syncSignal={syncSignal}
+              onRefresh={() => loadAllData(user)}
+            />
+          )}
+
+          {activeTab === 'suppliers' && isAdmin && (
+            <SuppliersView
+              data={suppliersData}
+              products={products}
+              categories={categories}
+              onRefresh={() => loadAllData(user)}
+            />
+          )}
+
+          {isInvoicesSection && (
+            <InvoicesReturnsDamageView
+              user={user}
+              initialSubTab={invoicesSubTab}
+              todayOnlyDefault={activeTab === 'today_sales'}
+              openReturnSignal={openReturnSignal}
+              openDamageSignal={openDamageSignal}
+              invoices={invoices}
+              supplierOrders={isAdmin ? (suppliersData?.orders ?? []) : []}
+              returns={returns}
+              damageLogs={damageLogs}
+              products={products}
+              unseenDamageCount={unseenDamageCount}
+              onMarkDamageSeen={handleMarkDamageSeen}
+              onRefresh={() => loadAllData(user)}
+            />
+          )}
+
+          {activeTab === 'reports' && isAdmin && <ReportsView user={user} users={users} syncSignal={syncSignal} />}
+
+          {activeTab === 'notes_chat' && (
+            <NotesAndChatView
+              user={user}
+              users={users}
+              notes={notes}
+              onRefreshNotes={() => loadAllData(user, ['notes', 'alerts'])}
+              chatSignal={chatSignal}
+              chatUnread={chatUnread}
+              unreadNotesCount={unreadNotesCount}
+              targetPeerRequest={chatTargetRequest}
+              onMessagesRead={() => loadAllData(user, ['alerts'])}
+              chatSettings={chatSettings}
+              onOpenAvatarSettings={(target = 'me') => {
+                setAvatarModalTarget(target);
+                setAvatarModalOpen(true);
+              }}
+            />
+          )}
+
+          {activeTab === 'users' && isAdmin && (
+            <UsersView currentUser={user} users={users} onRefresh={() => loadAllData(user, ['users'])} />
+          )}
+        </main>
+      </div>
+
+      <AvatarSettingsModal
+        user={user}
+        open={avatarModalOpen}
+        initialTarget={avatarModalTarget}
+        chatSettings={chatSettings}
+        onClose={() => setAvatarModalOpen(false)}
+        onUpdated={async (updatedUser) => {
+          setUser(updatedUser);
+          await loadAllData(updatedUser, ['users', 'notes']);
+        }}
+        onChatSettingsUpdated={async (nextSettings) => {
+          setChatSettings(nextSettings);
+          await loadAllData(user, ['chat_settings', 'chat']);
+        }}
+      />
+
+      <NotificationConsentModal
+        open={notifConsentOpen}
+        enabling={enablingPush}
+        onAccept={handleAcceptConsentPrompt}
+        onDecline={handleDeclineConsentPrompt}
+      />
+
+      {/* Live Floating Popup Notifications */}
+      {(toasts.length > 0 || isCustomAudioPlaying) && (
+        <div className="fixed top-16 left-3 right-3 sm:right-auto sm:left-4 sm:w-[24rem] z-[95] space-y-2 pointer-events-none">
+          {isCustomAudioPlaying && (
+            <div className="flex justify-end pointer-events-auto">
+              <button
+                type="button"
+                onClick={() => stopCustomNotificationAudio()}
+                className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow cursor-pointer"
+              >
+                إيقاف صوت الإشعار
+              </button>
+            </div>
+          )}
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              className="pointer-events-auto bg-[#132238] text-white border-2 border-[#C89B3C] rounded-2xl p-3.5 shadow-2xl flex items-start justify-between gap-3"
+            >
+              <div className="w-8 h-8 rounded-xl bg-[#C89B3C]/20 border border-[#C89B3C]/50 flex items-center justify-center shrink-0 mt-0.5">
+                <BellRing className="w-4 h-4 text-[#E5BD67]" />
+              </div>
+              <button
+                type="button"
+                onClick={() => handleNotificationClick(t)}
+                className="text-right text-xs space-y-1 flex-1 min-w-0 cursor-pointer"
+              >
+                <div className="font-bold text-[#E5BD67] truncate">{t.title}</div>
+                <div className="text-slate-100 line-clamp-2 leading-relaxed">{t.message}</div>
+                <div className="text-[10px] font-semibold text-[#E5BD67]/90">اضغط لفتح التفاصيل ←</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
+                className="text-slate-300 hover:text-white cursor-pointer shrink-0 p-0.5"
+                aria-label="إغلاق الإشعار"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

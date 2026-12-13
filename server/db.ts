@@ -32,21 +32,61 @@ interface SqliteDatabaseSync {
   prepare(sql: string): SqliteStatementSync;
 }
 
-const POSTGRES_URL = (
-  process.env.POSTGRES_URL ||
-  process.env.POSTGRES_PRISMA_URL ||
-  process.env.DATABASE_URL ||
-  ''
-).trim();
+const KNOWN_POSTGRES_ENV_KEYS = [
+  'POSTGRES_URL',
+  'POSTGRES_PRISMA_URL',
+  'DATABASE_URL',
+  'POSTGRES_URL_NON_POOLING',
+  'DATABASE_URL_UNPOOLED',
+  'NEON_DATABASE_URL',
+  'STORAGE_POSTGRES_URL',
+  'STORAGE_DATABASE_URL',
+  'SUPABASE_DB_URL',
+];
 
-const IS_VERCEL = process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
+function isValidPostgresConnectionString(value: string | undefined): value is string {
+  if (!value) return false;
+  const trimmed = value.trim();
+  return /^postgres(?:ql)?:\/\//i.test(trimmed);
+}
+
+export function resolvePostgresUrl(): string {
+  for (const key of KNOWN_POSTGRES_ENV_KEYS) {
+    const val = process.env[key];
+    if (isValidPostgresConnectionString(val)) {
+      return val.trim();
+    }
+  }
+  for (const [key, val] of Object.entries(process.env)) {
+    if (/(?:POSTGRES|DATABASE|PG).*_URL(?:_UNPOOLED|_NON_POOLING)?$/i.test(key) && isValidPostgresConnectionString(val)) {
+      return val.trim();
+    }
+  }
+  return '';
+}
+
+export function isVercelRuntime(): boolean {
+  return process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
+}
+
+export type DbMode = 'postgres' | 'sqlite' | 'ephemeral_unconfigured';
+
+export function getDbStatus(): { mode: DbMode; persistent: boolean; isVercel: boolean } {
+  if (isPostgres()) {
+    return { mode: 'postgres', persistent: true, isVercel: isVercelRuntime() };
+  }
+  if (isVercelRuntime()) {
+    return { mode: 'ephemeral_unconfigured', persistent: false, isVercel: true };
+  }
+  return { mode: 'sqlite', persistent: true, isVercel: false };
+}
 
 // Parse PostgreSQL INT8 (20) and NUMERIC (1700) as JS numbers to match SQLite semantics
 pg.types.setTypeParser(20, (val: string) => parseInt(val, 10));
 pg.types.setTypeParser(1700, (val: string) => parseFloat(val));
 
 export function isPostgres(): boolean {
-  return Boolean(POSTGRES_URL);
+  return Boolean(resolvePostgresUrl());
 }
 
 export function sqlGreatest(a: string, b: string): string {
@@ -58,7 +98,7 @@ export function sqlRound2(expr: string): string {
 }
 
 function getBaseDataDir(): string {
-  if (IS_VERCEL) {
+  if (isVercelRuntime()) {
     return path.join('/tmp', 'cleopatra_bazaar_data');
   }
   return path.resolve(process.cwd(), 'data');
@@ -193,16 +233,23 @@ let rootExecutor: DbExecutor | null = null;
 let initPromise: Promise<void> | null = null;
 let sqliteTxTail: Promise<unknown> = Promise.resolve();
 
-function createPgPool(): Pool {
+const SCHEMA_VERSION = '2026_12_v1';
+const PG_INIT_LOCK_KEY = 84729103;
+
+function createPgPool(connectionString: string): Pool {
   const isLocalHost =
-    /localhost|127\.0\.0\.1/i.test(POSTGRES_URL) || /sslmode=disable/i.test(POSTGRES_URL);
-  return new pg.Pool({
-    connectionString: POSTGRES_URL,
+    /localhost|127\.0\.0\.1/i.test(connectionString) || /sslmode=disable/i.test(connectionString);
+  const pool = new pg.Pool({
+    connectionString,
     ssl: isLocalHost ? false : { rejectUnauthorized: false },
-    max: IS_VERCEL ? 5 : 10,
+    max: isVercelRuntime() ? 5 : 10,
     idleTimeoutMillis: 20000,
     connectionTimeoutMillis: 10000,
   });
+  pool.on('error', (err) => {
+    console.error('Postgres pool idle error:', err);
+  });
+  return pool;
 }
 
 async function initPostgresSchema(exec: DbExecutor): Promise<void> {
@@ -913,14 +960,70 @@ async function seedPostSchemaData(exec: DbExecutor): Promise<void> {
 }
 
 export async function ensureDbReady(): Promise<void> {
+  const pgUrl = resolvePostgresUrl();
+  if (!pgUrl && isVercelRuntime()) {
+    throw new Error('PERSISTENT_DB_REQUIRED_ON_VERCEL');
+  }
+
   if (!initPromise) {
     initPromise = (async () => {
-      if (isPostgres()) {
-        pgPool = createPgPool();
-        const exec = makePgExecutor(pgPool);
-        await initPostgresSchema(exec);
-        await seedPostSchemaData(exec);
-        rootExecutor = exec;
+      if (pgUrl) {
+        const pool = createPgPool(pgUrl);
+        const client = await pool.connect();
+        try {
+          const clientExec = makePgExecutor(client);
+          const reg = await client.query<{
+            settings_tbl: string | null;
+            users_tbl: string | null;
+            files_tbl: string | null;
+          }>(
+            "SELECT to_regclass('public.app_settings') AS settings_tbl, to_regclass('public.users') AS users_tbl, to_regclass('public.stored_files') AS files_tbl"
+          );
+          const tablesExist = Boolean(
+            reg.rows[0]?.settings_tbl && reg.rows[0]?.users_tbl && reg.rows[0]?.files_tbl
+          );
+
+          let needsFullInit = !tablesExist;
+          if (tablesExist) {
+            const metaRows = await clientExec.all<{ key: string; value: string }>(
+              "SELECT key, value FROM app_settings WHERE key IN ('schema_version', 'session_secret')"
+            );
+            const meta = new Map(metaRows.map((r) => [r.key, r.value]));
+            const secretVal = meta.get('session_secret');
+            if (secretVal && !hasEnvSessionSecret()) {
+              setRuntimeSessionSecret(secretVal);
+            }
+            if (meta.get('schema_version') === SCHEMA_VERSION && (hasEnvSessionSecret() || Boolean(secretVal))) {
+              needsFullInit = false;
+            } else {
+              needsFullInit = true;
+            }
+          }
+
+          if (needsFullInit) {
+            await client.query(`SELECT pg_advisory_lock(${PG_INIT_LOCK_KEY})`);
+            try {
+              await initPostgresSchema(clientExec);
+              await seedPostSchemaData(clientExec);
+              await clientExec.run(
+                `INSERT INTO app_settings (key, value, updated_at)
+                 VALUES (?, ?, ?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+                ['schema_version', SCHEMA_VERSION, new Date().toISOString()]
+              );
+            } finally {
+              await client.query(`SELECT pg_advisory_unlock(${PG_INIT_LOCK_KEY})`).catch(() => {});
+            }
+          }
+
+          pgPool = pool;
+          rootExecutor = makePgExecutor(pool);
+        } catch (err) {
+          await pool.end().catch(() => {});
+          throw err;
+        } finally {
+          client.release();
+        }
       } else {
         ensureLocalStorageDirs();
         const dbPath = path.join(getBaseDataDir(), 'cleopatra_bazaar.sqlite');

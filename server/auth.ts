@@ -1,8 +1,11 @@
 import crypto from 'node:crypto';
 import type { UserRole } from '../src/types.ts';
 
-const ENV_SESSION_SECRET = (process.env.SESSION_SECRET || '').trim();
-let runtimeSessionSecret = ENV_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+function getEnvSessionSecret(): string {
+  return (process.env.SESSION_SECRET || '').trim();
+}
+
+let runtimeSessionSecret = getEnvSessionSecret() || crypto.randomBytes(32).toString('hex');
 const TOKEN_TTL_MS = 1000 * 60 * 60 * 16; // 16 hours
 
 export interface SessionPayload {
@@ -12,7 +15,7 @@ export interface SessionPayload {
 }
 
 export function hasEnvSessionSecret(): boolean {
-  return Boolean(ENV_SESSION_SECRET);
+  return Boolean(getEnvSessionSecret());
 }
 
 export function setRuntimeSessionSecret(secret: string): void {
@@ -40,13 +43,14 @@ export function verifyPassword(password: string, storedHash: string): boolean {
 }
 
 export function signToken(userId: number, role: UserRole): string {
+  const activeSecret = getEnvSessionSecret() || runtimeSessionSecret;
   const payload: SessionPayload = {
-    userId,
+    userId: Number(userId),
     role,
     exp: Date.now() + TOKEN_TTL_MS,
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const sig = crypto.createHmac('sha256', runtimeSessionSecret).update(encoded).digest('base64url');
+  const sig = crypto.createHmac('sha256', activeSecret).update(encoded).digest('base64url');
   return `${encoded}.${sig}`;
 }
 
@@ -57,7 +61,8 @@ export function verifyToken(token: string): SessionPayload | null {
   const [encoded, sig] = parts;
   if (!encoded || !sig) return null;
 
-  const expectedSig = crypto.createHmac('sha256', runtimeSessionSecret).update(encoded).digest('base64url');
+  const activeSecret = getEnvSessionSecret() || runtimeSessionSecret;
+  const expectedSig = crypto.createHmac('sha256', activeSecret).update(encoded).digest('base64url');
   const sigBuf = Buffer.from(sig, 'utf8');
   const expectedBuf = Buffer.from(expectedSig, 'utf8');
   if (sigBuf.length !== expectedBuf.length) return null;
@@ -65,13 +70,17 @@ export function verifyToken(token: string): SessionPayload | null {
 
   try {
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionPayload;
-    if (!parsed || typeof parsed.userId !== 'number' || typeof parsed.exp !== 'number') {
+    const numericId = Number(parsed?.userId);
+    if (!parsed || !Number.isFinite(numericId) || numericId <= 0 || typeof parsed.exp !== 'number') {
       return null;
     }
     if (Date.now() > parsed.exp) {
       return null;
     }
-    return parsed;
+    return {
+      ...parsed,
+      userId: numericId,
+    };
   } catch {
     return null;
   }

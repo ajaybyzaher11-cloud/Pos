@@ -94,6 +94,8 @@ type TabId =
 export default function App() {
   const [checkingBootstrap, setCheckingBootstrap] = useState(true);
   const [needsBootstrap, setNeedsBootstrap] = useState(false);
+  const [persistentDbConfigured, setPersistentDbConfigured] = useState(true);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [user, setUser] = useState<PublicUser | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
@@ -150,12 +152,28 @@ export default function App() {
   const knownNotifIdsRef = useRef<Set<string>>(new Set());
   const alertsInitializedRef = useRef<boolean>(false);
 
-  useEffect(() => {
-    apiFetch<{ needsBootstrap: boolean }>('/api/auth/bootstrap-status')
-      .then((res) => setNeedsBootstrap(res.needsBootstrap))
-      .catch(() => setNeedsBootstrap(false))
-      .finally(() => setCheckingBootstrap(false));
+  const checkBootstrapStatus = useCallback(async () => {
+    setBootstrapError(null);
+    try {
+      const res = await apiFetch<{
+        needsBootstrap: boolean;
+        persistentDbConfigured?: boolean;
+      }>('/api/auth/bootstrap-status');
+      setNeedsBootstrap(Boolean(res.needsBootstrap));
+      setPersistentDbConfigured(res.persistentDbConfigured !== false);
+    } catch (err) {
+      setNeedsBootstrap(false);
+      setBootstrapError(
+        err instanceof Error ? err.message : 'تعذر الاتصال بالخادم لفحص حالة قاعدة البيانات'
+      );
+    } finally {
+      setCheckingBootstrap(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void checkBootstrapStatus();
+  }, [checkBootstrapStatus]);
 
   const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'ADMIN';
 
@@ -415,7 +433,8 @@ export default function App() {
     setUnseenDamageCount(0);
     setChatTargetRequest(null);
     setChatSettings({ group_avatar_url: null, team_avatar_url: null });
-  }, []);
+    void checkBootstrapStatus();
+  }, [checkBootstrapStatus]);
 
   useEffect(() => {
     setUnauthorizedHandler((msg) => {
@@ -1019,7 +1038,10 @@ export default function App() {
     return (
       <AuthScreen
         needsBootstrap={needsBootstrap}
+        persistentDbConfigured={persistentDbConfigured}
+        bootstrapError={bootstrapError}
         sessionNotice={sessionNotice}
+        onRetryStatus={checkBootstrapStatus}
         onAuthenticated={handleAuthenticated}
       />
     );

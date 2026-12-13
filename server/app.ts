@@ -16,9 +16,9 @@ import {
   generateProductSku,
   getAvatarsDir,
   getChatUploadsDir,
+  getDbStatus,
   getNextInvoiceNumber,
   getNextProductSku,
-  isPostgres,
   parsePermissions,
   sqlGreatest,
   withTransaction,
@@ -403,7 +403,19 @@ export function createExpressApp(): express.Express {
 
   app.use(
     '/api',
-    asyncHandler(async (_req: Request, _res: Response, next: NextFunction) => {
+    asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+      if (req.path === '/health' || req.path === '/auth/bootstrap-status') {
+        next();
+        return;
+      }
+      if (!getDbStatus().persistent) {
+        res.status(503).json({
+          error:
+            'قاعدة البيانات الدائمة غير مربوطة على Vercel. يرجى ربط قاعدة بيانات PostgreSQL (مثل Neon Postgres من تبويب Storage) ثم إعادة النشر (Redeploy).',
+          code: 'DB_NOT_CONFIGURED',
+        });
+        return;
+      }
       await ensureDbReady();
       next();
     })
@@ -412,7 +424,21 @@ export function createExpressApp(): express.Express {
   app.get(
     '/api/health',
     asyncHandler(async (_req: Request, res: Response) => {
-      res.json({ ok: true, db: isPostgres() ? 'postgres' : 'sqlite' });
+      const status = getDbStatus();
+      if (!status.persistent) {
+        res.status(503).json({
+          ok: false,
+          db: status.mode,
+          persistentDbConfigured: false,
+        });
+        return;
+      }
+      await ensureDbReady();
+      res.json({
+        ok: true,
+        db: status.mode,
+        persistentDbConfigured: true,
+      });
     })
   );
 
@@ -421,14 +447,37 @@ export function createExpressApp(): express.Express {
   app.get(
     '/api/auth/bootstrap-status',
     asyncHandler(async (_req: Request, res: Response) => {
+      const status = getDbStatus();
+      if (!status.persistent) {
+        res.json({
+          needsBootstrap: false,
+          persistentDbConfigured: false,
+          dbMode: status.mode,
+        });
+        return;
+      }
+      await ensureDbReady();
       const row = await dbGet<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM users');
-      res.json({ needsBootstrap: Number(row?.cnt ?? 0) === 0 });
+      res.json({
+        needsBootstrap: Number(row?.cnt ?? 0) === 0,
+        persistentDbConfigured: true,
+        dbMode: status.mode,
+      });
     })
   );
 
   app.post(
     '/api/auth/bootstrap',
     asyncHandler(async (req: Request, res: Response) => {
+      if (!getDbStatus().persistent) {
+        res.status(503).json({
+          error:
+            'قاعدة البيانات الدائمة غير مربوطة على Vercel. يرجى ربط قاعدة بيانات PostgreSQL ثم إعادة النشر.',
+          code: 'DB_NOT_CONFIGURED',
+        });
+        return;
+      }
+
       const name = String(req.body?.name ?? '').trim();
       const username = String(req.body?.username ?? '').trim().toLowerCase();
       const password = String(req.body?.password ?? '');
@@ -460,7 +509,7 @@ export function createExpressApp(): express.Express {
       });
 
       const user = (await getUserById(createdId))!;
-      const token = signToken(user.id, user.role);
+      const token = signToken(Number(user.id), user.role);
       res.status(201).json({ token, user: toPublicUser(user) });
     })
   );
@@ -468,6 +517,15 @@ export function createExpressApp(): express.Express {
   app.post(
     '/api/auth/login',
     asyncHandler(async (req: Request, res: Response) => {
+      if (!getDbStatus().persistent) {
+        res.status(503).json({
+          error:
+            'قاعدة البيانات الدائمة غير مربوطة على Vercel. يرجى ربط قاعدة بيانات PostgreSQL ثم إعادة النشر.',
+          code: 'DB_NOT_CONFIGURED',
+        });
+        return;
+      }
+
       const username = String(req.body?.username ?? '').trim().toLowerCase();
       const password = String(req.body?.password ?? '');
       if (!username || !password) {
@@ -487,7 +545,7 @@ export function createExpressApp(): express.Express {
         res.status(403).json({ error: 'تم تعطيل هذا الحساب من قِبل الإدارة' });
         return;
       }
-      const token = signToken(row.id, row.role);
+      const token = signToken(Number(row.id), row.role);
       res.json({ token, user: toPublicUser(row) });
     })
   );

@@ -40,6 +40,8 @@ import {
   getNotificationSoundMode,
   getUserNotifChoice,
   loadPresentedNotifState,
+  playCustomNotificationAudio,
+  preloadCustomNotificationAudio,
   saveCustomNotificationAudio,
   savePresentedNotifIds,
   setNotificationSoundMode,
@@ -900,6 +902,10 @@ export default function App() {
   }, [user]);
 
   useEffect(() => {
+    void preloadCustomNotificationAudio();
+  }, []);
+
+  useEffect(() => {
     if (!user) return;
     const unlockOnGesture = () => {
       unlockNotificationAudio();
@@ -918,9 +924,11 @@ export default function App() {
   };
 
   const handleUploadCustomAudio = async (file: File) => {
+    unlockNotificationAudio();
     const meta = await saveCustomNotificationAudio(file);
     setCustomAudioMeta(meta);
     setSoundMode('custom');
+    void playCustomNotificationAudio(5000);
   };
 
   const handleClearCustomAudio = async () => {
@@ -996,7 +1004,6 @@ export default function App() {
 
   const handleSendTestPush = async () => {
     unlockNotificationAudio();
-    void playConfiguredNotificationSound();
     if (user) {
       presentLiveNotifications(
         [

@@ -178,9 +178,9 @@ export async function showOsNotification(
     if (oldest) shownOsTags.delete(oldest);
   }
 
-  const isForegroundOrEmbedded =
-    typeof window !== 'undefined' &&
-    (document.visibilityState === 'visible' || window.self !== window.top);
+  const hasOsNotificationSupport =
+    typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted';
+  const isForeground = typeof document !== 'undefined' && document.visibilityState === 'visible';
 
   let inAppSoundPlayed = false;
   if (mode === 'custom') {
@@ -193,18 +193,15 @@ export async function showOsNotification(
     playBuiltInNotifChime();
     inAppSoundPlayed = true;
   } else if (mode === 'device') {
-    if (
-      typeof window === 'undefined' ||
-      !('Notification' in window) ||
-      Notification.permission !== 'granted' ||
-      isForegroundOrEmbedded
-    ) {
+    // When OS notifications are granted and the tab is backgrounded, let the device's real native notification sound play.
+    // While actively visible in foreground (or when OS notifications are unavailable), play the crisp smartphone chime.
+    if (!hasOsNotificationSupport || isForeground) {
       playBuiltInNotifChime();
       inAppSoundPlayed = true;
     }
   }
 
-  if (typeof window === 'undefined' || !('Notification' in window) || Notification.permission !== 'granted') {
+  if (!hasOsNotificationSupport) {
     return false;
   }
 

@@ -36,6 +36,7 @@ import {
   getUnseenDamageCount,
   getUserById,
   insertActivityNotification,
+  listAllChatThreadsForAdmin,
   listBazaarExpenses,
   listCategories,
   listChatMessages,
@@ -43,6 +44,7 @@ import {
   listExchangeRates,
   listInvoices,
   listNotesForUser,
+  listPairChatMessagesForAdmin,
   listProducts,
   listReturnRequests,
   toPublicUser,
@@ -2185,6 +2187,31 @@ export function createExpressApp(): express.Express {
     })
   );
 
+  const removeChatAttachmentFile = async (attachmentUrl: string | null | undefined): Promise<void> => {
+    if (!attachmentUrl || !attachmentUrl.startsWith('/api/chat/attachments/')) return;
+    const safeKey = path.basename(attachmentUrl);
+    if (!safeKey || safeKey === '.' || safeKey === '..') return;
+    await dbRun("DELETE FROM stored_files WHERE file_key = ? AND scope = 'chat'", [safeKey]);
+    const baseDir = path.resolve(getChatUploadsDir());
+    const fullPath = path.resolve(baseDir, safeKey);
+    if (fullPath.startsWith(baseDir + path.sep) && fs.existsSync(fullPath)) {
+      try {
+        fs.unlinkSync(fullPath);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  app.get(
+    '/api/chat/threads',
+    requireAuth,
+    requireAdmin,
+    asyncHandler(async (_req: AuthedRequest, res: Response) => {
+      res.json({ threads: await listAllChatThreadsForAdmin() });
+    })
+  );
+
   app.get(
     '/api/chat',
     requireAuth,
@@ -2194,6 +2221,24 @@ export function createExpressApp(): express.Express {
         res.status(403).json({ error: 'ليس لديك صلاحية المحادثة الفورية' });
         return;
       }
+
+      const userARaw = req.query.userA;
+      const userBRaw = req.query.userB;
+      if (userARaw !== undefined && userBRaw !== undefined) {
+        if (actor.role !== 'SUPER_ADMIN' && actor.role !== 'ADMIN') {
+          res.status(403).json({ error: 'غير مصرح لك بالاطلاع على محادثات الآخرين' });
+          return;
+        }
+        const userAId = Number(userARaw);
+        const userBId = Number(userBRaw);
+        if (!Number.isFinite(userAId) || !Number.isFinite(userBId) || userAId <= 0 || userBId <= 0) {
+          res.status(400).json({ error: 'معرفا طرفي المحادثة غير صالحين' });
+          return;
+        }
+        res.json({ messages: await listPairChatMessagesForAdmin(userAId, userBId) });
+        return;
+      }
+
       const peerRaw = req.query.peerId;
       const peerId = peerRaw !== undefined && peerRaw !== '' && peerRaw !== 'group' ? Number(peerRaw) : null;
       const now = new Date().toISOString();
@@ -2480,6 +2525,115 @@ export function createExpressApp(): express.Express {
     })
   );
 
+  app.delete(
+    '/api/chat/messages/:id',
+    requireAuth,
+    requireAdmin,
+    asyncHandler(async (req: AuthedRequest, res: Response) => {
+      const messageId = Number(req.params.id);
+      if (!Number.isFinite(messageId) || messageId <= 0) {
+        res.status(400).json({ error: 'معرف الرسالة غير صالح' });
+        return;
+      }
+
+      const existing = await dbGet<{ id: number; attachment_url: string | null }>(
+        'SELECT id, attachment_url FROM chat_messages WHERE id = ?',
+        [messageId]
+      );
+      if (!existing) {
+        res.status(404).json({ error: 'الرسالة غير موجودة' });
+        return;
+      }
+
+      await withTransaction(async (tx) => {
+        await tx.run('UPDATE chat_messages SET reply_to_id = NULL WHERE reply_to_id = ?', [messageId]);
+        await tx.run("DELETE FROM activity_notifications WHERE kind = 'CHAT' AND ref_id = ?", [messageId]);
+        await tx.run('DELETE FROM chat_messages WHERE id = ?', [messageId]);
+      });
+
+      await removeChatAttachmentFile(existing.attachment_url);
+      broadcastSync(['chat', 'alerts']);
+      res.json({ deleted: true, id: messageId });
+    })
+  );
+
+  app.delete(
+    '/api/chat/threads',
+    requireAuth,
+    requireAdmin,
+    asyncHandler(async (req: AuthedRequest, res: Response) => {
+      const actor = req.authUser!;
+      const threadType = String(req.query.threadType || req.body?.threadType || '').trim();
+      const userARaw = req.query.userA ?? req.body?.userA;
+      const userBRaw = req.query.userB ?? req.body?.userB;
+      const peerRaw = req.query.peerId ?? req.body?.peerId;
+
+      if (threadType === 'group' || peerRaw === 'group') {
+        const attachmentRows = await dbAll<{ id: number; attachment_url: string | null }>(
+          'SELECT id, attachment_url FROM chat_messages WHERE receiver_id IS NULL'
+        );
+        await withTransaction(async (tx) => {
+          await tx.run("DELETE FROM activity_notifications WHERE kind = 'CHAT' AND peer_id = 'group'");
+          await tx.run("DELETE FROM chat_reads WHERE thread_key = 'group'");
+          await tx.run('DELETE FROM chat_messages WHERE receiver_id IS NULL');
+        });
+        for (const r of attachmentRows) {
+          await removeChatAttachmentFile(r.attachment_url);
+        }
+        broadcastSync(['chat', 'alerts']);
+        res.json({ deleted: true, deletedCount: attachmentRows.length });
+        return;
+      }
+
+      const userAId =
+        userARaw !== undefined && userARaw !== ''
+          ? Number(userARaw)
+          : peerRaw !== undefined && peerRaw !== ''
+            ? actor.id
+            : NaN;
+      const userBId =
+        userBRaw !== undefined && userBRaw !== ''
+          ? Number(userBRaw)
+          : peerRaw !== undefined && peerRaw !== ''
+            ? Number(peerRaw)
+            : NaN;
+
+      if (!Number.isFinite(userAId) || !Number.isFinite(userBId) || userAId <= 0 || userBId <= 0) {
+        res.status(400).json({ error: 'يرجى تحديد المحادثة المطلوب حذفها' });
+        return;
+      }
+
+      const msgRows = await dbAll<{ id: number; attachment_url: string | null }>(
+        `SELECT id, attachment_url FROM chat_messages
+         WHERE (sender_id = ? AND receiver_id = ?)
+            OR (sender_id = ? AND receiver_id = ?)`,
+        [userAId, userBId, userBId, userAId]
+      );
+
+      await withTransaction(async (tx) => {
+        for (const m of msgRows) {
+          await tx.run('UPDATE chat_messages SET reply_to_id = NULL WHERE reply_to_id = ?', [m.id]);
+          await tx.run("DELETE FROM activity_notifications WHERE kind = 'CHAT' AND ref_id = ?", [m.id]);
+        }
+        await tx.run('DELETE FROM chat_reads WHERE user_id = ? AND thread_key = ?', [userAId, `peer:${userBId}`]);
+        await tx.run('DELETE FROM chat_reads WHERE user_id = ? AND thread_key = ?', [userBId, `peer:${userAId}`]);
+        await tx.run(
+          `DELETE FROM chat_messages
+           WHERE (sender_id = ? AND receiver_id = ?)
+              OR (sender_id = ? AND receiver_id = ?)`,
+          [userAId, userBId, userBId, userAId]
+        );
+      });
+
+      for (const m of msgRows) {
+        await removeChatAttachmentFile(m.attachment_url);
+      }
+
+      broadcastSync(['chat', 'alerts']);
+      res.json({ deleted: true, deletedCount: msgRows.length });
+    })
+  );
+
   app.get(
     '/api/chat/attachments/:fileKey',
     asyncHandler(async (req: Request, res: Response) => {
@@ -2532,8 +2686,12 @@ export function createExpressApp(): express.Express {
         return;
       }
 
+      const isAdminActor = actor.role === 'SUPER_ADMIN' || actor.role === 'ADMIN';
       const canAccess =
-        msgRow.receiver_id === null || msgRow.sender_id === actor.id || msgRow.receiver_id === actor.id;
+        isAdminActor ||
+        msgRow.receiver_id === null ||
+        msgRow.sender_id === actor.id ||
+        msgRow.receiver_id === actor.id;
       if (!canAccess) {
         res.status(403).json({ error: 'غير مصرح لك بعرض هذا المرفق' });
         return;

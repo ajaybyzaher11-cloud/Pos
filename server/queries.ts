@@ -6,6 +6,8 @@ import type {
   BestSellersReport,
   CategoryItem,
   ChatMessage,
+  ChatThreadParticipant,
+  ChatThreadSummary,
   ChatUnreadSummary,
   CurrencyExchangeRate,
   CurrencySummaryAdmin,
@@ -368,33 +370,165 @@ function mapChatRow(row: RawChatRow): ChatMessage {
   };
 }
 
+const CHAT_SELECT_SQL = `
+  SELECT cm.id, cm.sender_id, u.name AS sender_name, u.role AS sender_role,
+         u.avatar_url AS sender_avatar_url,
+         cm.receiver_id, cm.message, cm.reply_to_id,
+         cm.attachment_name, cm.attachment_type, cm.attachment_url, cm.attachment_size,
+         cm.is_read, cm.created_at,
+         pm.sender_id AS parent_sender_id, pu.name AS parent_sender_name,
+         pm.message AS parent_message, pm.attachment_name AS parent_attachment_name,
+         pm.attachment_type AS parent_attachment_type
+  FROM chat_messages cm
+  JOIN users u ON u.id = cm.sender_id
+  LEFT JOIN chat_messages pm ON pm.id = cm.reply_to_id
+  LEFT JOIN users pu ON pu.id = pm.sender_id
+`;
+
 export async function listChatMessages(userId: number, peerId: number | null): Promise<ChatMessage[]> {
-  const selectSql = `
-    SELECT cm.id, cm.sender_id, u.name AS sender_name, u.role AS sender_role,
-           u.avatar_url AS sender_avatar_url,
-           cm.receiver_id, cm.message, cm.reply_to_id,
-           cm.attachment_name, cm.attachment_type, cm.attachment_url, cm.attachment_size,
-           cm.is_read, cm.created_at,
-           pm.sender_id AS parent_sender_id, pu.name AS parent_sender_name,
-           pm.message AS parent_message, pm.attachment_name AS parent_attachment_name,
-           pm.attachment_type AS parent_attachment_type
-    FROM chat_messages cm
-    JOIN users u ON u.id = cm.sender_id
-    LEFT JOIN chat_messages pm ON pm.id = cm.reply_to_id
-    LEFT JOIN users pu ON pu.id = pm.sender_id
-  `;
   if (peerId === null) {
-    const rows = await dbAll<RawChatRow>(`${selectSql} WHERE cm.receiver_id IS NULL ORDER BY cm.id ASC LIMIT 200`);
-    return rows.map(mapChatRow);
+    const rows = await dbAll<RawChatRow>(`${CHAT_SELECT_SQL} WHERE cm.receiver_id IS NULL ORDER BY cm.id DESC LIMIT 300`);
+    return rows.reverse().map(mapChatRow);
   }
   const rows = await dbAll<RawChatRow>(
-    `${selectSql}
+    `${CHAT_SELECT_SQL}
      WHERE (cm.sender_id = ? AND cm.receiver_id = ?)
         OR (cm.sender_id = ? AND cm.receiver_id = ?)
-     ORDER BY cm.id ASC LIMIT 200`,
+     ORDER BY cm.id DESC LIMIT 300`,
     [userId, peerId, peerId, userId]
   );
-  return rows.map(mapChatRow);
+  return rows.reverse().map(mapChatRow);
+}
+
+export async function listPairChatMessagesForAdmin(userAId: number, userBId: number): Promise<ChatMessage[]> {
+  const rows = await dbAll<RawChatRow>(
+    `${CHAT_SELECT_SQL}
+     WHERE (cm.sender_id = ? AND cm.receiver_id = ?)
+        OR (cm.sender_id = ? AND cm.receiver_id = ?)
+     ORDER BY cm.id DESC LIMIT 300`,
+    [userAId, userBId, userBId, userAId]
+  );
+  return rows.reverse().map(mapChatRow);
+}
+
+export async function listAllChatThreadsForAdmin(): Promise<ChatThreadSummary[]> {
+  const userRows = await dbAll<{
+    id: number;
+    name: string;
+    role: UserRole;
+    job_title: string | null;
+    avatar_url: string | null;
+    is_active: number;
+  }>('SELECT id, name, role, job_title, avatar_url, is_active FROM users');
+
+  const userMap = new Map<number, ChatThreadParticipant>();
+  for (const u of userRows) {
+    userMap.set(Number(u.id), {
+      id: Number(u.id),
+      name: u.name,
+      role: u.role,
+      job_title: u.job_title ?? null,
+      avatar_url: u.avatar_url ?? null,
+      is_active: Boolean(u.is_active),
+    });
+  }
+
+  const threads: ChatThreadSummary[] = [];
+
+  const groupAgg = await dbGet<{ cnt: number; max_id: number | null }>(
+    'SELECT COUNT(*) AS cnt, MAX(id) AS max_id FROM chat_messages WHERE receiver_id IS NULL'
+  );
+  if (groupAgg && Number(groupAgg.cnt) > 0 && groupAgg.max_id) {
+    const lastGroupMsg = await dbGet<{
+      message: string;
+      attachment_name: string | null;
+      attachment_type: string | null;
+      created_at: string;
+      sender_name: string;
+    }>(
+      `SELECT cm.message, cm.attachment_name, cm.attachment_type, cm.created_at, u.name AS sender_name
+       FROM chat_messages cm
+       JOIN users u ON u.id = cm.sender_id
+       WHERE cm.id = ?`,
+      [Number(groupAgg.max_id)]
+    );
+    if (lastGroupMsg) {
+      threads.push({
+        thread_id: 'group',
+        is_group: true,
+        user_a: null,
+        user_b: null,
+        messages_count: Number(groupAgg.cnt),
+        last_message: lastGroupMsg.message,
+        last_sender_name: lastGroupMsg.sender_name,
+        last_attachment_name: lastGroupMsg.attachment_name,
+        last_attachment_type: lastGroupMsg.attachment_type,
+        last_message_at: lastGroupMsg.created_at,
+      });
+    }
+  }
+
+  const pairAggs = await dbAll<{
+    user_a_id: number;
+    user_b_id: number;
+    messages_count: number;
+    last_message_id: number;
+  }>(
+    `SELECT
+       CASE WHEN sender_id < receiver_id THEN sender_id ELSE receiver_id END AS user_a_id,
+       CASE WHEN sender_id < receiver_id THEN receiver_id ELSE sender_id END AS user_b_id,
+       COUNT(*) AS messages_count,
+       MAX(id) AS last_message_id
+     FROM chat_messages
+     WHERE receiver_id IS NOT NULL
+     GROUP BY 1, 2
+     ORDER BY MAX(id) DESC`
+  );
+
+  for (const pair of pairAggs) {
+    const msgId = Number(pair.last_message_id);
+    const lastMsg = await dbGet<{
+      message: string;
+      attachment_name: string | null;
+      attachment_type: string | null;
+      created_at: string;
+      sender_name: string;
+    }>(
+      `SELECT cm.message, cm.attachment_name, cm.attachment_type, cm.created_at, u.name AS sender_name
+       FROM chat_messages cm
+       JOIN users u ON u.id = cm.sender_id
+       WHERE cm.id = ?`,
+      [msgId]
+    );
+    if (!lastMsg) continue;
+    const ua = Number(pair.user_a_id);
+    const ub = Number(pair.user_b_id);
+    threads.push({
+      thread_id: `pair:${ua}:${ub}`,
+      is_group: false,
+      user_a: userMap.get(ua) ?? {
+        id: ua,
+        name: `مستخدم #${ua}`,
+        role: 'SELLER',
+        is_active: false,
+      },
+      user_b: userMap.get(ub) ?? {
+        id: ub,
+        name: `مستخدم #${ub}`,
+        role: 'SELLER',
+        is_active: false,
+      },
+      messages_count: Number(pair.messages_count),
+      last_message: lastMsg.message,
+      last_sender_name: lastMsg.sender_name,
+      last_attachment_name: lastMsg.attachment_name,
+      last_attachment_type: lastMsg.attachment_type,
+      last_message_at: lastMsg.created_at,
+    });
+  }
+
+  threads.sort((a, b) => b.last_message_at.localeCompare(a.last_message_at));
+  return threads;
 }
 
 export async function buildDashboardData(): Promise<DashboardData> {

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Camera, FileDown, Minus, Plus, Printer, RotateCcw, ScanBarcode, Search, ShoppingBag, Trash2 } from 'lucide-react';
+import { AlertCircle, Camera, FileDown, Minus, Plus, Printer, RotateCcw, Search, ShoppingBag, Trash2 } from 'lucide-react';
 import { apiFetch, formatMoney } from '../api.ts';
 import { downloadSalesInvoicePdf, printSalesInvoice } from '../utils/invoicePrint.ts';
 import { BarcodeScannerModal } from './BarcodeScannerModal.tsx';
@@ -67,7 +67,6 @@ export const PosView: React.FC<PosViewProps> = ({
   onOpenDamage,
 }) => {
   const [search, setSearch] = useState('');
-  const [barcodeInput, setBarcodeInput] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scanMatchText, setScanMatchText] = useState<string | null>(null);
   const [scanErrorText, setScanErrorText] = useState<string | null>(null);
@@ -213,7 +212,6 @@ export const PosView: React.FC<PosViewProps> = ({
       setScanErrorText(null);
       setScanMatchText(okMsg);
       setFeedback({ type: 'success', text: okMsg });
-      setBarcodeInput('');
     },
     [products, canSell, addToCart, currencyChoice]
   );
@@ -565,54 +563,6 @@ export const PosView: React.FC<PosViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Products Selector */}
         <div className="lg:col-span-7 xl:col-span-8 bg-white border border-[#E5E1D8] rounded-xl p-4 sm:p-5 space-y-4">
-          {/* Quick Barcode Scan Bar (Camera + Scanner + Manual Entry) */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleScannedCode(barcodeInput);
-            }}
-            className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-[#FAF8F3] border border-[#E5E1D8]"
-          >
-            <div className="relative w-full sm:w-auto sm:flex-1 min-w-0">
-              <ScanBarcode className="w-4 h-4 text-[#C89B3C] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={barcodeInput}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setBarcodeInput(val);
-                  const clean = val.trim().toLowerCase();
-                  if (clean.length >= 6) {
-                    const exact = products.find((p) => p.barcode && p.barcode.trim().toLowerCase() === clean);
-                    if (exact) {
-                      handleScannedCode(val);
-                    }
-                  }
-                }}
-                placeholder="امسح الباركود بالسكانر أو اكتب رقم الباركود واضغط Enter..."
-                className="w-full pr-9 pl-3 py-2 bg-white border border-[#D8D3C8] rounded-lg text-base sm:text-xs font-mono-num focus:outline-none focus:border-[#132238]"
-              />
-            </div>
-            <button
-              type="submit"
-              className="px-3.5 py-2 bg-[#132238] hover:bg-[#1C3150] text-white text-xs font-bold rounded-lg cursor-pointer shrink-0"
-            >
-              إضافة بالباركود
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setScanMatchText(null);
-                setScanErrorText(null);
-                setScannerOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#C89B3C] hover:bg-[#b88d32] text-[#132238] text-xs font-bold rounded-lg cursor-pointer shrink-0"
-            >
-              <Camera className="w-4 h-4" />
-              مسح بالكاميرا
-            </button>
-          </form>
-
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-base font-bold text-[#132238]">الأصناف المتاحة (المخزون بالأرقام والحد الأدنى للبيع)</h2>
             <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
@@ -638,6 +588,18 @@ export const PosView: React.FC<PosViewProps> = ({
                   className="w-full pr-9 pl-3 py-2 border border-[#D8D3C8] rounded-lg text-base sm:text-xs focus:outline-none focus:border-[#132238]"
                 />
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setScanMatchText(null);
+                  setScanErrorText(null);
+                  setScannerOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#C89B3C] hover:bg-[#b88d32] text-[#132238] text-xs font-bold rounded-lg cursor-pointer shrink-0"
+              >
+                <Camera className="w-4 h-4" />
+                مسح بالكاميرا
+              </button>
             </div>
           </div>
 

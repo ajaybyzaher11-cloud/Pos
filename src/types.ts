@@ -189,6 +189,28 @@ export interface ChatMessage {
   created_at: string;
 }
 
+export interface ChatThreadParticipant {
+  id: number;
+  name: string;
+  role: UserRole;
+  job_title?: string | null;
+  avatar_url?: string | null;
+  is_active: boolean;
+}
+
+export interface ChatThreadSummary {
+  thread_id: string;
+  is_group: boolean;
+  user_a: ChatThreadParticipant | null;
+  user_b: ChatThreadParticipant | null;
+  messages_count: number;
+  last_message: string;
+  last_sender_name: string | null;
+  last_attachment_name: string | null;
+  last_attachment_type: string | null;
+  last_message_at: string;
+}
+
 export interface CurrencySummaryAdmin {
   currency_name: string;
   currency_symbol: string;

@@ -7,6 +7,12 @@ export interface CustomAudioMeta {
   updatedAt: string;
 }
 
+interface StoredCustomAudioRecord {
+  data: ArrayBuffer;
+  mimeType: string;
+  name: string;
+}
+
 const SOUND_MODE_KEY = 'cb_notif_sound_mode';
 const CUSTOM_AUDIO_META_KEY = 'cb_notif_custom_audio_meta';
 const CHOICE_PREFIX = 'cb_notif_popup_v3_';
@@ -20,12 +26,21 @@ let sharedAudioCtx: AudioContext | null = null;
 let chimeWavUrl: string | null = null;
 let fallbackChimeAudio: HTMLAudioElement | null = null;
 let fallbackChimePrimed = false;
-let activeCustomAudio: HTMLAudioElement | null = null;
-let activeCustomUrl: string | null = null;
+
+let cachedCustomRecord: StoredCustomAudioRecord | null = null;
+let cachedCustomAudioBuffer: AudioBuffer | null = null;
+let cachedCustomBlobUrl: string | null = null;
+let persistentCustomAudioEl: HTMLAudioElement | null = null;
+let customAudioElPrimed = false;
+
+let activeCustomSource: AudioBufferSourceNode | null = null;
+let activeCustomGain: GainNode | null = null;
 let activeStopTimer: ReturnType<typeof setTimeout> | null = null;
+let isCustomCurrentlyPlaying = false;
 const playingListeners = new Set<(playing: boolean) => void>();
 
 function notifyPlayingListeners(playing: boolean) {
+  isCustomCurrentlyPlaying = playing;
   for (const cb of playingListeners) {
     try {
       cb(playing);
@@ -37,7 +52,7 @@ function notifyPlayingListeners(playing: boolean) {
 
 export function subscribeCustomAudioPlaying(cb: (playing: boolean) => void): () => void {
   playingListeners.add(cb);
-  cb(Boolean(activeCustomAudio));
+  cb(isCustomCurrentlyPlaying);
   return () => {
     playingListeners.delete(cb);
   };
@@ -128,6 +143,17 @@ export function getCustomAudioMeta(): CustomAudioMeta | null {
   return null;
 }
 
+function getOrCreateAudioCtx(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const AudioCtx =
+    window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+    sharedAudioCtx = new AudioCtx();
+  }
+  return sharedAudioCtx;
+}
+
 function openAudioDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
@@ -146,6 +172,83 @@ function openAudioDb(): Promise<IDBDatabase> {
   });
 }
 
+function attachCustomBlobUrl(record: StoredCustomAudioRecord): void {
+  if (typeof URL === 'undefined' || typeof Audio === 'undefined') return;
+  if (cachedCustomBlobUrl) {
+    URL.revokeObjectURL(cachedCustomBlobUrl);
+    cachedCustomBlobUrl = null;
+  }
+  const blob = new Blob([record.data], { type: record.mimeType || 'audio/mpeg' });
+  const nextUrl = URL.createObjectURL(blob);
+  cachedCustomBlobUrl = nextUrl;
+  if (!persistentCustomAudioEl) {
+    persistentCustomAudioEl = new Audio();
+    persistentCustomAudioEl.preload = 'auto';
+  }
+  persistentCustomAudioEl.src = nextUrl;
+  persistentCustomAudioEl.load();
+  customAudioElPrimed = false;
+}
+
+async function tryDecodeCustomRecord(record: StoredCustomAudioRecord): Promise<AudioBuffer | null> {
+  const ctx = getOrCreateAudioCtx();
+  if (!ctx) return null;
+  try {
+    const decoded = await ctx.decodeAudioData(record.data.slice(0));
+    cachedCustomAudioBuffer = decoded;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+async function loadCustomAudioRecord(): Promise<StoredCustomAudioRecord | null> {
+  if (cachedCustomRecord) return cachedCustomRecord;
+  try {
+    const db = await openAudioDb();
+    const raw = await new Promise<unknown>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(IDB_CUSTOM_KEY);
+      req.onsuccess = () => resolve(req.result ?? null);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+
+    if (!raw) return null;
+
+    let record: StoredCustomAudioRecord | null = null;
+    if (raw instanceof Blob) {
+      const data = await raw.arrayBuffer();
+      record = {
+        data,
+        mimeType: raw.type || 'audio/mpeg',
+        name: raw instanceof File ? raw.name : 'custom-ringtone',
+      };
+    } else if (
+      typeof raw === 'object' &&
+      raw !== null &&
+      'data' in raw &&
+      (raw as StoredCustomAudioRecord).data instanceof ArrayBuffer
+    ) {
+      record = raw as StoredCustomAudioRecord;
+    }
+
+    if (!record || record.data.byteLength === 0) return null;
+    cachedCustomRecord = record;
+    attachCustomBlobUrl(record);
+    void tryDecodeCustomRecord(record);
+    return record;
+  } catch {
+    return null;
+  }
+}
+
+export async function preloadCustomNotificationAudio(): Promise<void> {
+  if (getCustomAudioMeta() || getNotificationSoundMode() === 'custom') {
+    await loadCustomAudioRecord();
+  }
+}
+
 export async function saveCustomNotificationAudio(file: File): Promise<CustomAudioMeta> {
   const maxBytes = 20 * 1024 * 1024;
   if (file.size <= 0) {
@@ -161,14 +264,27 @@ export async function saveCustomNotificationAudio(file: File): Promise<CustomAud
     throw new Error('يرجى اختيار ملف صوتي صالح (MP3, WAV, M4A, OGG...)');
   }
 
+  // Copy raw bytes immediately so mobile file picker URIs never expire later
+  const arrayBuffer = await file.arrayBuffer();
+  const record: StoredCustomAudioRecord = {
+    data: arrayBuffer,
+    mimeType: file.type || 'audio/mpeg',
+    name: file.name,
+  };
+
   const db = await openAudioDb();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, 'readwrite');
-    tx.objectStore(IDB_STORE).put(file, IDB_CUSTOM_KEY);
+    tx.objectStore(IDB_STORE).put(record, IDB_CUSTOM_KEY);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error ?? new Error('تعذر حفظ النغمة'));
   });
   db.close();
+
+  cachedCustomRecord = record;
+  cachedCustomAudioBuffer = null;
+  attachCustomBlobUrl(record);
+  await tryDecodeCustomRecord(record);
 
   const meta: CustomAudioMeta = {
     name: file.name,
@@ -185,24 +301,20 @@ export async function saveCustomNotificationAudio(file: File): Promise<CustomAud
   return meta;
 }
 
-async function loadCustomAudioBlob(): Promise<Blob | null> {
-  try {
-    const db = await openAudioDb();
-    const blob = await new Promise<Blob | null>((resolve, reject) => {
-      const tx = db.transaction(IDB_STORE, 'readonly');
-      const req = tx.objectStore(IDB_STORE).get(IDB_CUSTOM_KEY);
-      req.onsuccess = () => resolve((req.result as Blob | undefined) ?? null);
-      req.onerror = () => reject(req.error);
-    });
-    db.close();
-    return blob;
-  } catch {
-    return null;
-  }
-}
-
 export async function clearCustomNotificationAudio(): Promise<void> {
   stopCustomNotificationAudio();
+  cachedCustomRecord = null;
+  cachedCustomAudioBuffer = null;
+  if (cachedCustomBlobUrl) {
+    URL.revokeObjectURL(cachedCustomBlobUrl);
+    cachedCustomBlobUrl = null;
+  }
+  if (persistentCustomAudioEl) {
+    persistentCustomAudioEl.removeAttribute('src');
+    persistentCustomAudioEl.load();
+  }
+  customAudioElPrimed = false;
+
   try {
     localStorage.removeItem(CUSTOM_AUDIO_META_KEY);
     if (getNotificationSoundMode() === 'custom') {
@@ -221,10 +333,11 @@ export async function clearCustomNotificationAudio(): Promise<void> {
   }
 }
 
+// Crisp dual-bell smartphone chime (G5 -> D6) with harmonic bell partials
 function getOrCreateChimeWavUrl(): string {
   if (chimeWavUrl) return chimeWavUrl;
-  const sampleRate = 22050;
-  const durationSec = 0.38;
+  const sampleRate = 44100;
+  const durationSec = 0.56;
   const numSamples = Math.floor(sampleRate * durationSec);
   const buffer = new ArrayBuffer(44 + numSamples * 2);
   const view = new DataView(buffer);
@@ -249,21 +362,22 @@ function getOrCreateChimeWavUrl(): string {
   writeStr(36, 'data');
   view.setUint32(40, numSamples * 2, true);
 
+  const renderBell = (tRel: number, freq: number, decay: number): number => {
+    if (tRel < 0) return 0;
+    const attack = Math.min(1, tRel / 0.006);
+    const envMain = attack * Math.exp(-tRel * decay);
+    const envHarm = attack * Math.exp(-tRel * (decay * 2.1));
+    const envShimmer = attack * Math.exp(-tRel * (decay * 3.5));
+    return (
+      Math.sin(2 * Math.PI * freq * tRel) * envMain * 0.65 +
+      Math.sin(2 * Math.PI * (freq * 2) * tRel) * envHarm * 0.24 +
+      Math.sin(2 * Math.PI * (freq * 3) * tRel) * envShimmer * 0.1
+    );
+  };
+
   for (let i = 0; i < numSamples; i += 1) {
     const t = i / sampleRate;
-    let env = 0;
-    let freq = 880;
-    if (t < 0.12) {
-      freq = 880;
-      env = Math.sin((Math.PI * t) / 0.12);
-    } else if (t < 0.24) {
-      freq = 1174.66;
-      env = Math.sin((Math.PI * (t - 0.12)) / 0.12);
-    } else {
-      freq = 1318.51;
-      env = Math.max(0, 1 - (t - 0.24) / 0.14);
-    }
-    const sample = Math.sin(2 * Math.PI * freq * t) * env * 0.55;
+    const sample = (renderBell(t, 783.99, 11.5) + renderBell(t - 0.095, 1174.66, 7.2)) * 0.52;
     view.setInt16(44 + i * 2, Math.max(-32767, Math.min(32767, Math.round(sample * 32767))), true);
   }
 
@@ -282,27 +396,31 @@ function getFallbackChimeAudio(): HTMLAudioElement | null {
 }
 
 export function unlockNotificationAudio(): void {
-  if (sharedAudioCtx && sharedAudioCtx.state === 'running' && fallbackChimePrimed) {
-    return;
-  }
   try {
-    const AudioCtx =
-      window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (AudioCtx) {
-      if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
-        sharedAudioCtx = new AudioCtx();
+    const ctx = getOrCreateAudioCtx();
+    if (ctx) {
+      if (ctx.state === 'suspended') {
+        void ctx
+          .resume()
+          .then(() => {
+            if (cachedCustomRecord && !cachedCustomAudioBuffer) {
+              void tryDecodeCustomRecord(cachedCustomRecord);
+            }
+          })
+          .catch(() => {});
+      } else if (ctx.state === 'running') {
+        if (cachedCustomRecord && !cachedCustomAudioBuffer) {
+          void tryDecodeCustomRecord(cachedCustomRecord);
+        }
       }
-      if (sharedAudioCtx.state === 'suspended') {
-        void sharedAudioCtx.resume().catch(() => {});
-      }
-      if (sharedAudioCtx.state === 'running') {
-        const osc = sharedAudioCtx.createOscillator();
-        const gain = sharedAudioCtx.createGain();
-        gain.gain.setValueAtTime(0.0001, sharedAudioCtx.currentTime);
+      if (ctx.state === 'running') {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, ctx.currentTime);
         osc.connect(gain);
-        gain.connect(sharedAudioCtx.destination);
+        gain.connect(ctx.destination);
         osc.start();
-        osc.stop(sharedAudioCtx.currentTime + 0.02);
+        osc.stop(ctx.currentTime + 0.015);
       }
     }
   } catch {
@@ -330,6 +448,28 @@ export function unlockNotificationAudio(): void {
   } catch {
     // ignore HTMLAudio unlock errors
   }
+
+  try {
+    if (persistentCustomAudioEl && persistentCustomAudioEl.src && !customAudioElPrimed) {
+      persistentCustomAudioEl.muted = true;
+      const p = persistentCustomAudioEl.play();
+      if (p) {
+        void p
+          .then(() => {
+            if (!persistentCustomAudioEl) return;
+            persistentCustomAudioEl.pause();
+            persistentCustomAudioEl.currentTime = 0;
+            persistentCustomAudioEl.muted = false;
+            customAudioElPrimed = true;
+          })
+          .catch(() => {
+            if (persistentCustomAudioEl) persistentCustomAudioEl.muted = false;
+          });
+      }
+    }
+  } catch {
+    // ignore custom HTMLAudio unlock errors
+  }
 }
 
 function playFallbackWavChime(): void {
@@ -337,7 +477,7 @@ function playFallbackWavChime(): void {
     const audio = getFallbackChimeAudio();
     if (!audio) return;
     audio.muted = false;
-    audio.volume = 0.85;
+    audio.volume = 0.9;
     audio.currentTime = 0;
     void audio.play().catch(() => {});
   } catch {
@@ -347,37 +487,40 @@ function playFallbackWavChime(): void {
 
 export function playBuiltInNotifChime(): void {
   try {
-    const AudioCtx =
-      window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) {
+    const ctx = getOrCreateAudioCtx();
+    if (!ctx) {
       playFallbackWavChime();
       return;
     }
-    if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
-      sharedAudioCtx = new AudioCtx();
-    }
-    const ctx = sharedAudioCtx;
 
-    const scheduleNotes = () => {
+    const scheduleBellNotes = () => {
       try {
         const now = ctx.currentTime;
         const notes = [
-          { freq: 880, start: 0, dur: 0.13 },
-          { freq: 1174.66, start: 0.11, dur: 0.14 },
-          { freq: 1318.51, start: 0.22, dur: 0.2 },
+          { freq: 783.99, start: 0, dur: 0.28, peak: 0.36 }, // G5
+          { freq: 1174.66, start: 0.095, dur: 0.44, peak: 0.4 }, // D6
         ];
+
         for (const n of notes) {
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.type = 'sine';
-          osc.frequency.setValueAtTime(n.freq, now + n.start);
-          gain.gain.setValueAtTime(0.001, now + n.start);
-          gain.gain.linearRampToValueAtTime(0.36, now + n.start + 0.02);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + n.start + n.dur);
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start(now + n.start);
-          osc.stop(now + n.start + n.dur + 0.02);
+          const t0 = now + n.start;
+          const partials = [
+            { mult: 1, gainScale: 1, decayScale: 1 },
+            { mult: 2, gainScale: 0.34, decayScale: 0.55 },
+            { mult: 3, gainScale: 0.12, decayScale: 0.3 },
+          ];
+          for (const part of partials) {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(n.freq * part.mult, t0);
+            gain.gain.setValueAtTime(0.0001, t0);
+            gain.gain.linearRampToValueAtTime(n.peak * part.gainScale, t0 + 0.006);
+            gain.gain.exponentialRampToValueAtTime(0.0001, t0 + n.dur * part.decayScale);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(t0);
+            osc.stop(t0 + n.dur * part.decayScale + 0.02);
+          }
         }
       } catch {
         playFallbackWavChime();
@@ -389,7 +532,7 @@ export function playBuiltInNotifChime(): void {
         .resume()
         .then(() => {
           if (ctx.state === 'running') {
-            scheduleNotes();
+            scheduleBellNotes();
           } else {
             playFallbackWavChime();
           }
@@ -400,7 +543,7 @@ export function playBuiltInNotifChime(): void {
       return;
     }
 
-    scheduleNotes();
+    scheduleBellNotes();
   } catch {
     playFallbackWavChime();
   }
@@ -411,40 +554,96 @@ export function stopCustomNotificationAudio(): void {
     clearTimeout(activeStopTimer);
     activeStopTimer = null;
   }
-  if (activeCustomAudio) {
+  if (activeCustomSource) {
     try {
-      activeCustomAudio.pause();
-      activeCustomAudio.currentTime = 0;
+      activeCustomSource.onended = null;
+      activeCustomSource.stop();
+      activeCustomSource.disconnect();
     } catch {
       // ignore
     }
-    activeCustomAudio = null;
+    activeCustomSource = null;
   }
-  if (activeCustomUrl) {
-    URL.revokeObjectURL(activeCustomUrl);
-    activeCustomUrl = null;
+  if (activeCustomGain) {
+    try {
+      activeCustomGain.disconnect();
+    } catch {
+      // ignore
+    }
+    activeCustomGain = null;
+  }
+  if (persistentCustomAudioEl) {
+    try {
+      persistentCustomAudioEl.pause();
+      persistentCustomAudioEl.currentTime = 0;
+    } catch {
+      // ignore
+    }
   }
   notifyPlayingListeners(false);
 }
 
 export async function playCustomNotificationAudio(maxDurationMs = 15000): Promise<boolean> {
-  const blob = await loadCustomAudioBlob();
-  if (!blob) return false;
+  const record = await loadCustomAudioRecord();
+  if (!record) return false;
 
   stopCustomNotificationAudio();
 
-  const url = URL.createObjectURL(blob);
-  const audio = new Audio(url);
-  audio.volume = 0.9;
-  activeCustomAudio = audio;
-  activeCustomUrl = url;
+  // Primary path: play decoded AudioBuffer through unlocked shared AudioContext (works reliably in background polling on Android Chrome)
+  const ctx = getOrCreateAudioCtx();
+  if (ctx) {
+    try {
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+      const buffer = cachedCustomAudioBuffer ?? (await tryDecodeCustomRecord(record));
+      if (buffer && ctx.state === 'running') {
+        const source = ctx.createBufferSource();
+        const gain = ctx.createGain();
+        source.buffer = buffer;
+        gain.gain.setValueAtTime(0.92, ctx.currentTime);
+        source.connect(gain);
+        gain.connect(ctx.destination);
+
+        activeCustomSource = source;
+        activeCustomGain = gain;
+        notifyPlayingListeners(true);
+
+        source.onended = () => {
+          if (activeCustomSource === source) {
+            stopCustomNotificationAudio();
+          }
+        };
+
+        source.start(0);
+        activeStopTimer = setTimeout(() => {
+          if (activeCustomSource === source) {
+            stopCustomNotificationAudio();
+          }
+        }, maxDurationMs);
+        return true;
+      }
+    } catch {
+      // fall through to persistent HTMLAudioElement
+    }
+  }
+
+  // Fallback path: pre-primed persistent HTMLAudioElement
+  if (!cachedCustomBlobUrl || !persistentCustomAudioEl) {
+    attachCustomBlobUrl(record);
+  }
+  const audio = persistentCustomAudioEl;
+  if (!audio) return false;
 
   const cleanup = () => {
-    if (activeCustomAudio === audio) {
-      stopCustomNotificationAudio();
-    }
+    audio.removeEventListener('ended', cleanup);
+    audio.removeEventListener('error', cleanup);
+    stopCustomNotificationAudio();
   };
 
+  audio.muted = false;
+  audio.volume = 0.92;
+  audio.currentTime = 0;
   audio.addEventListener('ended', cleanup);
   audio.addEventListener('error', cleanup);
 

@@ -450,6 +450,8 @@ export default function App() {
 
     let closedByUser = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let wsOpened = false;
+    let failedInitialAttempts = 0;
 
     const connectWs = () => {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -457,6 +459,8 @@ export default function App() {
       wsRef.current = ws;
 
       ws.onopen = () => {
+        wsOpened = true;
+        failedInitialAttempts = 0;
         ws.send(JSON.stringify({ type: 'auth', token }));
       };
 
@@ -503,6 +507,13 @@ export default function App() {
           handleLogout('انتهت صلاحية الجلسة، يرجى إعادة تسجيل الدخول');
           return;
         }
+        if (!wsOpened) {
+          failedInitialAttempts += 1;
+          // Serverless hosts like Vercel do not support stateful WebSockets; fall back to HTTP polling quietly.
+          if (failedInitialAttempts >= 2) {
+            return;
+          }
+        }
         if (!closedByUser) {
           reconnectTimer = setTimeout(connectWs, 2500);
         }
@@ -518,15 +529,17 @@ export default function App() {
     };
   }, [user, token, loadAllData, handleLogout, presentLiveNotifications]);
 
-  // Reliable fallback polling & tab wake-up sync so Admin & team never miss sales/returns/damage even if WebSocket drops
+  // Reliable fallback polling & tab wake-up sync so Admin & team never miss sales/returns/damage even if WebSocket drops or is unsupported
   useEffect(() => {
     if (!user || !token) return;
     let cancelled = false;
     let inFlight = false;
+    let pollTick = 0;
 
     const pollAlertsAndSync = async () => {
       if (cancelled || inFlight) return;
       inFlight = true;
+      pollTick += 1;
       try {
         const res = await apiFetch<AlertsResponse>('/api/alerts');
         if (cancelled) return;
@@ -578,6 +591,8 @@ export default function App() {
           if (bumpChat) {
             setChatSignal((n) => n + 1);
           }
+        } else if (wsRef.current?.readyState !== WebSocket.OPEN && pollTick % 4 === 0) {
+          void loadAllData(user, ['products', 'invoices', 'returns', 'notes', 'dashboard']);
         }
       } catch {
         // ignore transient poll errors

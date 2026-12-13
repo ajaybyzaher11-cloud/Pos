@@ -1,13 +1,25 @@
 import crypto from 'node:crypto';
 import type { UserRole } from '../src/types.ts';
 
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const ENV_SESSION_SECRET = (process.env.SESSION_SECRET || '').trim();
+let runtimeSessionSecret = ENV_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const TOKEN_TTL_MS = 1000 * 60 * 60 * 16; // 16 hours
 
 export interface SessionPayload {
   userId: number;
   role: UserRole;
   exp: number;
+}
+
+export function hasEnvSessionSecret(): boolean {
+  return Boolean(ENV_SESSION_SECRET);
+}
+
+export function setRuntimeSessionSecret(secret: string): void {
+  const clean = secret.trim();
+  if (clean) {
+    runtimeSessionSecret = clean;
+  }
 }
 
 export function hashPassword(password: string): string {
@@ -34,7 +46,7 @@ export function signToken(userId: number, role: UserRole): string {
     exp: Date.now() + TOKEN_TTL_MS,
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  const sig = crypto.createHmac('sha256', runtimeSessionSecret).update(encoded).digest('base64url');
   return `${encoded}.${sig}`;
 }
 
@@ -45,7 +57,7 @@ export function verifyToken(token: string): SessionPayload | null {
   const [encoded, sig] = parts;
   if (!encoded || !sig) return null;
 
-  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  const expectedSig = crypto.createHmac('sha256', runtimeSessionSecret).update(encoded).digest('base64url');
   const sigBuf = Buffer.from(sig, 'utf8');
   const expectedBuf = Buffer.from(expectedSig, 'utf8');
   if (sigBuf.length !== expectedBuf.length) return null;

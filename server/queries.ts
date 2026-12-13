@@ -1,4 +1,4 @@
-import { db, parsePermissions } from './db.ts';
+import { dbAll, dbGet, dbInsert, dbRun, parsePermissions, sqlGreatest, sqlRound2 } from './db.ts';
 import type {
   BazaarExpense,
   BestSellerRow,
@@ -40,7 +40,7 @@ import type {
   UserRole,
 } from '../src/types.ts';
 
-interface DbUserRow {
+export interface DbUserRow {
   id: number;
   name: string;
   username: string;
@@ -61,7 +61,7 @@ export function toPublicUser(row: DbUserRow): PublicUser {
   const fixedSalary = Number(row.fixed_salary ?? 0);
   const commissionRate = Number(row.commission_rate ?? 0);
   return {
-    id: row.id,
+    id: Number(row.id),
     name: row.name,
     username: row.username,
     role: row.role,
@@ -77,38 +77,40 @@ export function toPublicUser(row: DbUserRow): PublicUser {
   };
 }
 
-export function getUserById(userId: number): DbUserRow | undefined {
-  return db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as DbUserRow | undefined;
+export async function getUserById(userId: number): Promise<DbUserRow | undefined> {
+  return dbGet<DbUserRow>('SELECT * FROM users WHERE id = ?', [userId]);
 }
 
-export function listProducts(role: UserRole, canViewStock = true): ProductAdmin[] | ProductSeller[] {
+export async function listProducts(
+  role: UserRole,
+  canViewStock = true
+): Promise<ProductAdmin[] | ProductSeller[]> {
   if (role === 'SELLER') {
-    const rows = db
-      .prepare(
-        "SELECT id, name, sku, barcode, COALESCE(NULLIF(TRIM(category), ''), 'عام') AS category, stock_quantity, low_stock_alert, min_selling_price, created_at, updated_at FROM products ORDER BY id DESC"
-      )
-      .all() as unknown as Array<Omit<ProductSeller, 'stock_quantity'> & { stock_quantity: number }>;
+    const rows = await dbAll<Omit<ProductSeller, 'stock_quantity'> & { stock_quantity: number }>(
+      "SELECT id, name, sku, barcode, COALESCE(NULLIF(TRIM(category), ''), 'عام') AS category, stock_quantity, low_stock_alert, min_selling_price, created_at, updated_at FROM products ORDER BY id DESC"
+    );
     if (!canViewStock) {
       return rows.map((r) => ({
         ...r,
-        in_stock: r.stock_quantity > 0,
+        in_stock: Number(r.stock_quantity) > 0,
         stock_quantity: null,
       }));
     }
     return rows.map((r) => ({
       ...r,
-      in_stock: r.stock_quantity > 0,
+      in_stock: Number(r.stock_quantity) > 0,
     }));
   }
-  const rows = db
-    .prepare(
-      "SELECT id, name, sku, barcode, COALESCE(NULLIF(TRIM(category), ''), 'عام') AS category, stock_quantity, low_stock_alert, wholesale_price, min_selling_price, created_at, updated_at FROM products ORDER BY id DESC"
-    )
-    .all() as unknown as ProductAdmin[];
-  return rows;
+  return dbAll<ProductAdmin>(
+    "SELECT id, name, sku, barcode, COALESCE(NULLIF(TRIM(category), ''), 'عام') AS category, stock_quantity, low_stock_alert, wholesale_price, min_selling_price, created_at, updated_at FROM products ORDER BY id DESC"
+  );
 }
 
-export function listInvoices(role: UserRole, userId: number, filterSellerId?: number): Invoice[] {
+export async function listInvoices(
+  role: UserRole,
+  userId: number,
+  filterSellerId?: number
+): Promise<Invoice[]> {
   let sql = `
     SELECT i.id, i.invoice_number, i.seller_id, i.seller_name_snapshot AS seller_name,
            i.currency_name, i.currency_symbol, i.created_at
@@ -124,7 +126,7 @@ export function listInvoices(role: UserRole, userId: number, filterSellerId?: nu
   }
   sql += ' ORDER BY i.invoice_number ASC LIMIT 1000';
 
-  const invoiceRows = db.prepare(sql).all(...params) as Array<{
+  const invoiceRows = await dbAll<{
     id: number;
     invoice_number: number;
     seller_id: number;
@@ -132,7 +134,7 @@ export function listInvoices(role: UserRole, userId: number, filterSellerId?: nu
     currency_name: string;
     currency_symbol: string;
     created_at: string;
-  }>;
+  }>(sql, params);
 
   if (invoiceRows.length === 0) return [];
 
@@ -144,13 +146,12 @@ export function listInvoices(role: UserRole, userId: number, filterSellerId?: nu
       ? `SELECT id, invoice_id, product_id, product_name_snapshot, quantity, unit_sell_price, currency_name, currency_symbol, returned_quantity FROM invoice_items WHERE invoice_id IN (${placeholders}) ORDER BY id ASC`
       : `SELECT id, invoice_id, product_id, product_name_snapshot, quantity, unit_sell_price, unit_wholesale_price_snapshot, currency_name, currency_symbol, returned_quantity FROM invoice_items WHERE invoice_id IN (${placeholders}) ORDER BY id ASC`;
 
-  const items = db.prepare(itemSelect).all(...ids) as unknown as Array<InvoiceItemAdmin | InvoiceItemSeller>;
+  const items = await dbAll<InvoiceItemAdmin | InvoiceItemSeller>(itemSelect, ids);
 
-  const returnReasonsRows = db
-    .prepare(
-      `SELECT invoice_id, return_reason, status FROM return_requests WHERE invoice_id IN (${placeholders}) AND status IN ('PENDING', 'APPROVED', 'COMPLETED')`
-    )
-    .all(...ids) as Array<{ invoice_id: number; return_reason: string; status: string }>;
+  const returnReasonsRows = await dbAll<{ invoice_id: number; return_reason: string; status: string }>(
+    `SELECT invoice_id, return_reason, status FROM return_requests WHERE invoice_id IN (${placeholders}) AND status IN ('PENDING', 'APPROVED', 'COMPLETED')`,
+    ids
+  );
 
   const itemsByInvoice = new Map<number, Array<InvoiceItemAdmin | InvoiceItemSeller>>();
   for (const item of items) {
@@ -173,11 +174,14 @@ export function listInvoices(role: UserRole, userId: number, filterSellerId?: nu
     let activeItemsCount = 0;
     let totalReturned = 0;
     for (const item of invItems) {
-      grossTotal += item.unit_sell_price * item.quantity;
-      const activeQty = Math.max(0, item.quantity - item.returned_quantity);
-      netTotal += item.unit_sell_price * activeQty;
+      const qty = Number(item.quantity);
+      const retQty = Number(item.returned_quantity);
+      const sellPrice = Number(item.unit_sell_price);
+      grossTotal += sellPrice * qty;
+      const activeQty = Math.max(0, qty - retQty);
+      netTotal += sellPrice * activeQty;
       activeItemsCount += activeQty;
-      totalReturned += item.returned_quantity;
+      totalReturned += retQty;
     }
     const statusLabel: InvoiceStatusLabel =
       totalReturned === 0 ? 'مكتملة' : activeItemsCount === 0 ? 'مسترجعة بالكامل' : 'مرتجع جزئي';
@@ -193,7 +197,7 @@ export function listInvoices(role: UserRole, userId: number, filterSellerId?: nu
   });
 }
 
-export function listReturnRequests(role: UserRole, userId: number): ReturnRequest[] {
+export async function listReturnRequests(role: UserRole, userId: number): Promise<ReturnRequest[]> {
   let sql = `
     SELECT
       rr.id,
@@ -228,46 +232,32 @@ export function listReturnRequests(role: UserRole, userId: number): ReturnReques
     params.push(userId, userId);
   }
   sql += ' ORDER BY rr.id DESC LIMIT 200';
-  return db.prepare(sql).all(...params) as unknown as ReturnRequest[];
+  return dbAll<ReturnRequest>(sql, params);
 }
 
-export function listDamageLogs(role: UserRole): DamageLogAdmin[] | DamageLogSeller[] {
+export async function listDamageLogs(role: UserRole): Promise<DamageLogAdmin[] | DamageLogSeller[]> {
   if (role === 'SELLER') {
-    return db
-      .prepare(
-        `SELECT dl.id, dl.product_id, dl.product_name_snapshot, dl.reported_by,
-                COALESCE(u.name, 'حساب محذوف') AS reporter_name, dl.quantity, dl.reason, dl.created_at
-         FROM damage_logs dl
-         LEFT JOIN users u ON u.id = dl.reported_by
-         ORDER BY dl.id DESC LIMIT 200`
-      )
-      .all() as unknown as DamageLogSeller[];
-  }
-  return db
-    .prepare(
+    return dbAll<DamageLogSeller>(
       `SELECT dl.id, dl.product_id, dl.product_name_snapshot, dl.reported_by,
-              COALESCE(u.name, 'حساب محذوف') AS reporter_name, dl.quantity, dl.unit_wholesale_price_snapshot,
-              ROUND(dl.quantity * dl.unit_wholesale_price_snapshot, 2) AS total_wholesale_cost,
-              dl.currency_name, dl.reason, dl.created_at
+              COALESCE(u.name, 'حساب محذوف') AS reporter_name, dl.quantity, dl.reason, dl.created_at
        FROM damage_logs dl
        LEFT JOIN users u ON u.id = dl.reported_by
        ORDER BY dl.id DESC LIMIT 200`
-    )
-    .all() as unknown as DamageLogAdmin[];
+    );
+  }
+  return dbAll<DamageLogAdmin>(
+    `SELECT dl.id, dl.product_id, dl.product_name_snapshot, dl.reported_by,
+            COALESCE(u.name, 'حساب محذوف') AS reporter_name, dl.quantity, dl.unit_wholesale_price_snapshot,
+            ${sqlRound2('dl.quantity * dl.unit_wholesale_price_snapshot')} AS total_wholesale_cost,
+            dl.currency_name, dl.reason, dl.created_at
+     FROM damage_logs dl
+     LEFT JOIN users u ON u.id = dl.reported_by
+     ORDER BY dl.id DESC LIMIT 200`
+  );
 }
 
-export function listNotesForUser(role: UserRole, userId: number): NoteItem[] {
-  const rows = db
-    .prepare(
-      `SELECT n.id, n.author_id, COALESCE(u.name, 'حساب محذوف') AS author_name, COALESCE(u.role, 'SELLER') AS author_role,
-              u.avatar_url AS author_avatar_url,
-              n.target_user_id, tu.name AS target_user_name, n.content, n.is_read, n.created_at
-       FROM notes n
-       LEFT JOIN users u ON u.id = n.author_id
-       LEFT JOIN users tu ON tu.id = n.target_user_id
-       ORDER BY n.id DESC LIMIT 150`
-    )
-    .all() as Array<{
+export async function listNotesForUser(role: UserRole, userId: number): Promise<NoteItem[]> {
+  const rows = await dbAll<{
     id: number;
     author_id: number;
     author_name: string;
@@ -278,19 +268,25 @@ export function listNotesForUser(role: UserRole, userId: number): NoteItem[] {
     content: string;
     is_read: number;
     created_at: string;
-  }>;
+  }>(
+    `SELECT n.id, n.author_id, COALESCE(u.name, 'حساب محذوف') AS author_name, COALESCE(u.role, 'SELLER') AS author_role,
+            u.avatar_url AS author_avatar_url,
+            n.target_user_id, tu.name AS target_user_name, n.content, n.is_read, n.created_at
+     FROM notes n
+     LEFT JOIN users u ON u.id = n.author_id
+     LEFT JOIN users tu ON tu.id = n.target_user_id
+     ORDER BY n.id DESC LIMIT 150`
+  );
 
-  const reads = db
-    .prepare(
-      `SELECT nr.note_id, nr.user_id, u.name AS user_name
-       FROM note_reads nr
-       JOIN users u ON u.id = nr.user_id`
-    )
-    .all() as Array<{
+  const reads = await dbAll<{
     note_id: number;
     user_id: number;
     user_name: string;
-  }>;
+  }>(
+    `SELECT nr.note_id, nr.user_id, u.name AS user_name
+     FROM note_reads nr
+     JOIN users u ON u.id = nr.user_id`
+  );
   const readUsersMap = new Map<number, Map<number, string>>();
   for (const r of reads) {
     const m = readUsersMap.get(r.note_id) ?? new Map<number, string>();
@@ -301,7 +297,6 @@ export function listNotesForUser(role: UserRole, userId: number): NoteItem[] {
   return rows
     .filter((n) => {
       if (role === 'SUPER_ADMIN' || role === 'ADMIN') return true;
-      // Seller sees: notes written by Admins/Super Admins that target ALL (null) or target THIS seller, plus notes written by THIS seller
       if (n.author_id === userId) return true;
       if (n.author_role === 'SUPER_ADMIN' || n.author_role === 'ADMIN') {
         return n.target_user_id === null || n.target_user_id === userId;
@@ -373,7 +368,7 @@ function mapChatRow(row: RawChatRow): ChatMessage {
   };
 }
 
-export function listChatMessages(userId: number, peerId: number | null): ChatMessage[] {
+export async function listChatMessages(userId: number, peerId: number | null): Promise<ChatMessage[]> {
   const selectSql = `
     SELECT cm.id, cm.sender_id, u.name AS sender_name, u.role AS sender_role,
            u.avatar_url AS sender_avatar_url,
@@ -389,36 +384,25 @@ export function listChatMessages(userId: number, peerId: number | null): ChatMes
     LEFT JOIN users pu ON pu.id = pm.sender_id
   `;
   if (peerId === null) {
-    const rows = db
-      .prepare(`${selectSql} WHERE cm.receiver_id IS NULL ORDER BY cm.id ASC LIMIT 200`)
-      .all() as unknown as RawChatRow[];
+    const rows = await dbAll<RawChatRow>(`${selectSql} WHERE cm.receiver_id IS NULL ORDER BY cm.id ASC LIMIT 200`);
     return rows.map(mapChatRow);
   }
-  const rows = db
-    .prepare(
-      `${selectSql}
-       WHERE (cm.sender_id = ? AND cm.receiver_id = ?)
-          OR (cm.sender_id = ? AND cm.receiver_id = ?)
-       ORDER BY cm.id ASC LIMIT 200`
-    )
-    .all(userId, peerId, peerId, userId) as unknown as RawChatRow[];
+  const rows = await dbAll<RawChatRow>(
+    `${selectSql}
+     WHERE (cm.sender_id = ? AND cm.receiver_id = ?)
+        OR (cm.sender_id = ? AND cm.receiver_id = ?)
+     ORDER BY cm.id ASC LIMIT 200`,
+    [userId, peerId, peerId, userId]
+  );
   return rows.map(mapChatRow);
 }
 
-export function buildDashboardData(): DashboardData {
+export async function buildDashboardData(): Promise<DashboardData> {
   const now = new Date();
   const todayPrefix = now.toISOString().slice(0, 10); // YYYY-MM-DD
   const monthPrefix = now.toISOString().slice(0, 7); // YYYY-MM
 
-  const allItems = db
-    .prepare(
-      `SELECT ii.invoice_id, ii.quantity, ii.returned_quantity, ii.unit_sell_price,
-              ii.unit_wholesale_price_snapshot, ii.currency_name, ii.currency_symbol,
-              inv.created_at
-       FROM invoice_items ii
-       JOIN invoices inv ON inv.id = ii.invoice_id`
-    )
-    .all() as Array<{
+  const allItems = await dbAll<{
     invoice_id: number;
     quantity: number;
     returned_quantity: number;
@@ -427,15 +411,19 @@ export function buildDashboardData(): DashboardData {
     currency_name: string;
     currency_symbol: string;
     created_at: string;
-  }>;
+  }>(
+    `SELECT ii.invoice_id, ii.quantity, ii.returned_quantity, ii.unit_sell_price,
+            ii.unit_wholesale_price_snapshot, ii.currency_name, ii.currency_symbol,
+            inv.created_at
+     FROM invoice_items ii
+     JOIN invoices inv ON inv.id = ii.invoice_id`
+  );
 
-  const damages = db
-    .prepare('SELECT quantity, unit_wholesale_price_snapshot, created_at FROM damage_logs')
-    .all() as Array<{
+  const damages = await dbAll<{
     quantity: number;
     unit_wholesale_price_snapshot: number;
     created_at: string;
-  }>;
+  }>('SELECT quantity, unit_wholesale_price_snapshot, created_at FROM damage_logs');
 
   let todayDamageCost = 0;
   let monthDamageCost = 0;
@@ -443,24 +431,23 @@ export function buildDashboardData(): DashboardData {
   let todayDamagedPieces = 0;
 
   for (const d of damages) {
-    const cost = d.quantity * d.unit_wholesale_price_snapshot;
+    const qty = Number(d.quantity);
+    const cost = qty * Number(d.unit_wholesale_price_snapshot);
     totalDamageCost += cost;
     if (d.created_at.startsWith(monthPrefix)) {
       monthDamageCost += cost;
     }
     if (d.created_at.startsWith(todayPrefix)) {
       todayDamageCost += cost;
-      todayDamagedPieces += d.quantity;
+      todayDamagedPieces += qty;
     }
   }
 
-  const supplierOrderRows = db
-    .prepare('SELECT paid_egp, order_date, received_at FROM supplier_orders')
-    .all() as Array<{
+  const supplierOrderRows = await dbAll<{
     paid_egp: number;
     order_date: string;
     received_at: string | null;
-  }>;
+  }>('SELECT paid_egp, order_date, received_at FROM supplier_orders');
 
   let todaySupplierPaidEgp = 0;
   let monthSupplierPaidEgp = 0;
@@ -513,25 +500,32 @@ export function buildDashboardData(): DashboardData {
     return created;
   };
 
-  // Always present the 3 core independent currencies in order
   ensureCurrency('جنيه مصري', 'ج.م');
   ensureCurrency('دولار', '$');
   ensureCurrency('يورو', '€');
 
-  const hourlyBuckets = new Map<string, { hour: string; currency_name: string; currency_symbol: string; sales: number; invoiceIds: Set<number> }>();
-  const weeklyBuckets = new Map<string, { label: string; currency_name: string; currency_symbol: string; sales: number; invoiceIds: Set<number> }>();
-  const monthlyBuckets = new Map<string, { label: string; currency_name: string; currency_symbol: string; sales: number; invoiceIds: Set<number> }>();
+  const hourlyBuckets = new Map<
+    string,
+    { hour: string; currency_name: string; currency_symbol: string; sales: number; invoiceIds: Set<number> }
+  >();
+  const weeklyBuckets = new Map<
+    string,
+    { label: string; currency_name: string; currency_symbol: string; sales: number; invoiceIds: Set<number> }
+  >();
+  const monthlyBuckets = new Map<
+    string,
+    { label: string; currency_name: string; currency_symbol: string; sales: number; invoiceIds: Set<number> }
+  >();
 
   const sevenDaysAgo = new Date(now);
   sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 6);
   const weekStartPrefix = sevenDaysAgo.toISOString().slice(0, 10);
 
   for (const item of allItems) {
-    const activeQty = Math.max(0, item.quantity - item.returned_quantity);
-    const sales = activeQty * item.unit_sell_price;
+    const activeQty = Math.max(0, Number(item.quantity) - Number(item.returned_quantity));
+    const sales = activeQty * Number(item.unit_sell_price);
     const isEgp = item.currency_name === 'جنيه مصري';
-    // Per user clarifying rule: wholesale is ALWAYS in EGP without conversion
-    const profit = isEgp ? sales - activeQty * item.unit_wholesale_price_snapshot : sales;
+    const profit = isEgp ? sales - activeQty * Number(item.unit_wholesale_price_snapshot) : sales;
 
     const acc = ensureCurrency(item.currency_name, item.currency_symbol);
     acc.total_sales += sales;
@@ -610,27 +604,27 @@ export function buildDashboardData(): DashboardData {
     };
   });
 
-  const lowStockProducts = db
-    .prepare(
-      "SELECT id, name, sku, COALESCE(NULLIF(TRIM(category), ''), 'عام') AS category, stock_quantity, low_stock_alert, wholesale_price, min_selling_price, created_at, updated_at FROM products WHERE stock_quantity <= low_stock_alert ORDER BY stock_quantity ASC"
-    )
-    .all() as unknown as ProductAdmin[];
+  const lowStockProducts = await dbAll<ProductAdmin>(
+    "SELECT id, name, sku, COALESCE(NULLIF(TRIM(category), ''), 'عام') AS category, stock_quantity, low_stock_alert, wholesale_price, min_selling_price, created_at, updated_at FROM products WHERE stock_quantity <= low_stock_alert ORDER BY stock_quantity ASC"
+  );
 
-  const topSellingProducts = db
-    .prepare(
-      `SELECT p.id AS product_id, p.name, p.sku, p.stock_quantity, p.low_stock_alert,
-              COALESCE(SUM(ii.quantity - ii.returned_quantity), 0) AS sold_quantity
-       FROM products p
-       LEFT JOIN invoice_items ii ON ii.product_id = p.id
-       GROUP BY p.id
-       ORDER BY sold_quantity DESC, p.stock_quantity DESC
-       LIMIT 6`
-    )
-    .all() as unknown as TopSellingProduct[];
+  const topSellingRaw = await dbAll<TopSellingProduct>(
+    `SELECT p.id AS product_id, p.name, p.sku, p.stock_quantity, p.low_stock_alert,
+            COALESCE(SUM(ii.quantity - ii.returned_quantity), 0) AS sold_quantity
+     FROM products p
+     LEFT JOIN invoice_items ii ON ii.product_id = p.id
+     GROUP BY p.id, p.name, p.sku, p.stock_quantity, p.low_stock_alert
+     ORDER BY sold_quantity DESC, p.stock_quantity DESC
+     LIMIT 6`
+  );
+  const topSellingProducts = topSellingRaw.map((row) => ({
+    ...row,
+    sold_quantity: Number(row.sold_quantity ?? 0),
+  }));
 
-  const pendingReturnsRow = db
-    .prepare("SELECT COUNT(*) AS cnt FROM return_requests WHERE status = 'PENDING'")
-    .get() as { cnt: number };
+  const pendingReturnsRow = await dbGet<{ cnt: number }>(
+    "SELECT COUNT(*) AS cnt FROM return_requests WHERE status = 'PENDING'"
+  );
 
   const hourlyChart = Array.from(hourlyBuckets.values())
     .map((b) => ({
@@ -662,7 +656,7 @@ export function buildDashboardData(): DashboardData {
     }))
     .sort((a, b) => a.label.localeCompare(b.label));
 
-  const latestInvoices = listInvoices('SUPER_ADMIN', 0).slice(-12).reverse();
+  const latestInvoices = (await listInvoices('SUPER_ADMIN', 0)).slice(-12).reverse();
 
   return {
     currencies,
@@ -675,7 +669,7 @@ export function buildDashboardData(): DashboardData {
     today_damaged_pieces: todayDamagedPieces,
     low_stock_products: lowStockProducts,
     top_selling_products: topSellingProducts,
-    pending_returns_count: pendingReturnsRow?.cnt ?? 0,
+    pending_returns_count: Number(pendingReturnsRow?.cnt ?? 0),
     hourly_chart: hourlyChart,
     weekly_chart: weeklyChart,
     monthly_chart: monthlyChart,
@@ -683,12 +677,8 @@ export function buildDashboardData(): DashboardData {
   };
 }
 
-export function buildStocktakingData(): StocktakingRow[] {
-  const products = db
-    .prepare(
-      "SELECT id, name, sku, barcode, COALESCE(NULLIF(TRIM(category), ''), 'عام') AS category, stock_quantity, wholesale_price, min_selling_price FROM products ORDER BY id DESC"
-    )
-    .all() as Array<{
+export async function buildStocktakingData(): Promise<StocktakingRow[]> {
+  const products = await dbAll<{
     id: number;
     name: string;
     sku: string | null;
@@ -697,40 +687,36 @@ export function buildStocktakingData(): StocktakingRow[] {
     stock_quantity: number;
     wholesale_price: number;
     min_selling_price: number;
-  }>;
+  }>(
+    "SELECT id, name, sku, barcode, COALESCE(NULLIF(TRIM(category), ''), 'عام') AS category, stock_quantity, wholesale_price, min_selling_price FROM products ORDER BY id DESC"
+  );
 
-  const salesRows = db
-    .prepare(
-      `SELECT product_id, COALESCE(SUM(quantity - returned_quantity), 0) AS sold_qty,
-              COALESCE(SUM(returned_quantity), 0) AS ret_qty
-       FROM invoice_items
-       WHERE product_id IS NOT NULL
-       GROUP BY product_id`
-    )
-    .all() as Array<{ product_id: number; sold_qty: number; ret_qty: number }>;
+  const salesRows = await dbAll<{ product_id: number; sold_qty: number; ret_qty: number }>(
+    `SELECT product_id, COALESCE(SUM(quantity - returned_quantity), 0) AS sold_qty,
+            COALESCE(SUM(returned_quantity), 0) AS ret_qty
+     FROM invoice_items
+     WHERE product_id IS NOT NULL
+     GROUP BY product_id`
+  );
 
-  const reasonRows = db
-    .prepare(
-      `SELECT ii.product_id, rr.return_reason
-       FROM return_requests rr
-       JOIN invoice_items ii ON ii.id = rr.invoice_item_id
-       WHERE ii.product_id IS NOT NULL AND rr.status = 'COMPLETED'`
-    )
-    .all() as Array<{ product_id: number; return_reason: string }>;
+  const reasonRows = await dbAll<{ product_id: number; return_reason: string }>(
+    `SELECT ii.product_id, rr.return_reason
+     FROM return_requests rr
+     JOIN invoice_items ii ON ii.id = rr.invoice_item_id
+     WHERE ii.product_id IS NOT NULL AND rr.status = 'COMPLETED'`
+  );
 
-  const damageRows = db
-    .prepare(
-      `SELECT product_id, COALESCE(SUM(quantity), 0) AS dmg_qty,
-              COALESCE(SUM(quantity * unit_wholesale_price_snapshot), 0) AS dmg_cost
-       FROM damage_logs
-       WHERE product_id IS NOT NULL
-       GROUP BY product_id`
-    )
-    .all() as Array<{ product_id: number; dmg_qty: number; dmg_cost: number }>;
+  const damageRows = await dbAll<{ product_id: number; dmg_qty: number; dmg_cost: number }>(
+    `SELECT product_id, COALESCE(SUM(quantity), 0) AS dmg_qty,
+            COALESCE(SUM(quantity * unit_wholesale_price_snapshot), 0) AS dmg_cost
+     FROM damage_logs
+     WHERE product_id IS NOT NULL
+     GROUP BY product_id`
+  );
 
-  const countRows = db
-    .prepare('SELECT product_id, actual_count, updated_at FROM stocktaking_counts')
-    .all() as Array<{ product_id: number; actual_count: number; updated_at: string }>;
+  const countRows = await dbAll<{ product_id: number; actual_count: number; updated_at: string }>(
+    'SELECT product_id, actual_count, updated_at FROM stocktaking_counts'
+  );
 
   const salesMap = new Map(salesRows.map((r) => [r.product_id, r]));
   const damageMap = new Map(damageRows.map((r) => [r.product_id, r]));
@@ -746,23 +732,24 @@ export function buildStocktakingData(): StocktakingRow[] {
     const s = salesMap.get(p.id);
     const d = damageMap.get(p.id);
     const c = countMap.get(p.id);
-    const actual = c ? c.actual_count : null;
+    const actual = c ? Number(c.actual_count) : null;
+    const bookStock = Number(p.stock_quantity);
     return {
       product_id: p.id,
       name: p.name,
       sku: p.sku,
       barcode: p.barcode ?? null,
       category: p.category,
-      book_stock: p.stock_quantity,
-      sold_quantity: s?.sold_qty ?? 0,
-      returned_quantity: s?.ret_qty ?? 0,
+      book_stock: bookStock,
+      sold_quantity: Number(s?.sold_qty ?? 0),
+      returned_quantity: Number(s?.ret_qty ?? 0),
       return_reasons: reasonsMap.get(p.id) ?? [],
-      damaged_quantity: d?.dmg_qty ?? 0,
-      damaged_wholesale_cost_egp: Number((d?.dmg_cost ?? 0).toFixed(2)),
-      wholesale_price: p.wholesale_price,
-      min_selling_price: p.min_selling_price,
+      damaged_quantity: Number(d?.dmg_qty ?? 0),
+      damaged_wholesale_cost_egp: Number(Number(d?.dmg_cost ?? 0).toFixed(2)),
+      wholesale_price: Number(p.wholesale_price),
+      min_selling_price: Number(p.min_selling_price),
       actual_count: actual,
-      variance: actual !== null ? actual - p.stock_quantity : null,
+      variance: actual !== null ? actual - bookStock : null,
       updated_at: c?.updated_at ?? null,
     };
   });
@@ -784,13 +771,13 @@ function normalizeDateRange(fromRaw?: string, toRaw?: string, fallback?: string)
   return f <= t ? { start: f, end: t } : { start: t, end: f };
 }
 
-function querySupplierPurchasesForPeriod(
+async function querySupplierPurchasesForPeriod(
   period: ReportPeriodMode,
   targetDate: string,
   range: { start: string; end: string },
   targetMonth: string,
   targetYear: string
-): {
+): Promise<{
   orders: SupplierOrderItem[];
   totals: {
     orders_count: number;
@@ -801,7 +788,7 @@ function querySupplierPurchasesForPeriod(
     total_paid_egp: number;
     total_remaining_egp: number;
   };
-} {
+}> {
   let sql = `
     SELECT
       so.id,
@@ -850,7 +837,7 @@ function querySupplierPurchasesForPeriod(
   }
   sql += ' ORDER BY so.id DESC';
 
-  const rows = db.prepare(sql).all(...params) as Array<{
+  const rows = await dbAll<{
     id: number;
     supplier_id: number;
     supplier_name: string;
@@ -871,7 +858,7 @@ function querySupplierPurchasesForPeriod(
     notes: string | null;
     created_by_name: string | null;
     created_at: string;
-  }>;
+  }>(sql, params);
 
   let receivedCount = 0;
   let orderedCount = 0;
@@ -916,10 +903,10 @@ function querySupplierPurchasesForPeriod(
   };
 }
 
-export function buildDailyCommissionReport(
+export async function buildDailyCommissionReport(
   dateOrOptions: string | ReportQueryFilter,
   legacySellerIdFilter?: number
-): DailyCommissionReport {
+): Promise<DailyCommissionReport> {
   const now = new Date();
   const todayPrefix = now.toISOString().slice(0, 10);
   const monthPrefix = now.toISOString().slice(0, 7);
@@ -948,9 +935,9 @@ export function buildDailyCommissionReport(
     periodLabel = 'كامل الفترات';
   }
 
-  const users = db
-    .prepare('SELECT id, name, role, commission_rate, fixed_salary FROM users')
-    .all() as Array<{ id: number; name: string; role: UserRole; commission_rate: number; fixed_salary: number }>;
+  const users = await dbAll<{ id: number; name: string; role: UserRole; commission_rate: number; fixed_salary: number }>(
+    'SELECT id, name, role, commission_rate, fixed_salary FROM users'
+  );
   const userMap = new Map(users.map((u) => [u.id, u]));
 
   let sql = `
@@ -981,7 +968,7 @@ export function buildDailyCommissionReport(
   }
   sql += ' ORDER BY invoice_number ASC';
 
-  const invRows = db.prepare(sql).all(...params) as Array<{
+  const invRows = await dbAll<{
     id: number;
     invoice_number: number;
     seller_id: number;
@@ -989,12 +976,12 @@ export function buildDailyCommissionReport(
     currency_name: string;
     currency_symbol: string;
     created_at: string;
-  }>;
+  }>(sql, params);
 
   let dmgSql = `
     SELECT dl.id, dl.product_id, dl.product_name_snapshot, dl.reported_by,
            COALESCE(u.name, 'حساب محذوف') AS reporter_name, dl.quantity, dl.unit_wholesale_price_snapshot,
-           ROUND(dl.quantity * dl.unit_wholesale_price_snapshot, 2) AS total_wholesale_cost,
+           ${sqlRound2('dl.quantity * dl.unit_wholesale_price_snapshot')} AS total_wholesale_cost,
            dl.currency_name, dl.reason, dl.created_at
     FROM damage_logs dl
     LEFT JOIN users u ON u.id = dl.reported_by
@@ -1020,14 +1007,14 @@ export function buildDailyCommissionReport(
     dmgParams.push(sellerIdFilter);
   }
   dmgSql += ' ORDER BY dl.id DESC';
-  const damageLogs = db.prepare(dmgSql).all(...dmgParams) as unknown as DamageLogAdmin[];
+  const damageLogs = await dbAll<DamageLogAdmin>(dmgSql, dmgParams);
   const totalDamageCostEgp = Number(
-    damageLogs.reduce((acc, d) => acc + d.total_wholesale_cost, 0).toFixed(2)
+    damageLogs.reduce((acc, d) => acc + Number(d.total_wholesale_cost ?? 0), 0).toFixed(2)
   );
-  const totalDamagedPieces = damageLogs.reduce((acc, d) => acc + d.quantity, 0);
+  const totalDamagedPieces = damageLogs.reduce((acc, d) => acc + Number(d.quantity ?? 0), 0);
 
   const supplierPurchasesData = !sellerIdFilter
-    ? querySupplierPurchasesForPeriod(period, targetDate, range, targetMonth, targetYear)
+    ? await querySupplierPurchasesForPeriod(period, targetDate, range, targetMonth, targetYear)
     : {
         orders: [],
         totals: {
@@ -1060,19 +1047,17 @@ export function buildDailyCommissionReport(
 
   const ids = invRows.map((r) => r.id);
   const placeholders = ids.map(() => '?').join(',');
-  const items = db
-    .prepare(
-      `SELECT id, invoice_id, product_id, product_name_snapshot, quantity, unit_sell_price,
-              unit_wholesale_price_snapshot, currency_name, currency_symbol, returned_quantity
-       FROM invoice_items WHERE invoice_id IN (${placeholders}) ORDER BY id ASC`
-    )
-    .all(...ids) as unknown as InvoiceItemAdmin[];
+  const items = await dbAll<InvoiceItemAdmin>(
+    `SELECT id, invoice_id, product_id, product_name_snapshot, quantity, unit_sell_price,
+            unit_wholesale_price_snapshot, currency_name, currency_symbol, returned_quantity
+     FROM invoice_items WHERE invoice_id IN (${placeholders}) ORDER BY id ASC`,
+    ids
+  );
 
-  const reasons = db
-    .prepare(
-      `SELECT invoice_id, return_reason FROM return_requests WHERE invoice_id IN (${placeholders}) AND status IN ('PENDING', 'APPROVED', 'COMPLETED')`
-    )
-    .all(...ids) as Array<{ invoice_id: number; return_reason: string }>;
+  const reasons = await dbAll<{ invoice_id: number; return_reason: string }>(
+    `SELECT invoice_id, return_reason FROM return_requests WHERE invoice_id IN (${placeholders}) AND status IN ('PENDING', 'APPROVED', 'COMPLETED')`,
+    ids
+  );
 
   const itemsByInv = new Map<number, InvoiceItemAdmin[]>();
   for (const item of items) {
@@ -1123,12 +1108,15 @@ export function buildDailyCommissionReport(
     sAcc.invoiceIds.add(inv.id);
 
     for (const item of invItems) {
-      grossTotal += item.unit_sell_price * item.quantity;
-      const activeQty = Math.max(0, item.quantity - item.returned_quantity);
-      const itemNet = item.unit_sell_price * activeQty;
+      const qty = Number(item.quantity);
+      const retQty = Number(item.returned_quantity);
+      const sellPrice = Number(item.unit_sell_price);
+      grossTotal += sellPrice * qty;
+      const activeQty = Math.max(0, qty - retQty);
+      const itemNet = sellPrice * activeQty;
       netTotal += itemNet;
       activeCount += activeQty;
-      totalReturned += item.returned_quantity;
+      totalReturned += retQty;
       sAcc.items_sold += activeQty;
 
       const cAcc = sAcc.currencies.get(item.currency_name) ?? {
@@ -1186,10 +1174,11 @@ export function buildDailyCommissionReport(
   };
 }
 
-export function getUnreadChatSummary(userId: number): ChatUnreadSummary {
-  const readRows = db
-    .prepare('SELECT thread_key, last_read_id FROM chat_reads WHERE user_id = ?')
-    .all(userId) as Array<{ thread_key: string; last_read_id: number }>;
+export async function getUnreadChatSummary(userId: number): Promise<ChatUnreadSummary> {
+  const readRows = await dbAll<{ thread_key: string; last_read_id: number }>(
+    'SELECT thread_key, last_read_id FROM chat_reads WHERE user_id = ?',
+    [userId]
+  );
 
   const readMap = new Map<string, number>();
   for (const r of readRows) {
@@ -1197,23 +1186,21 @@ export function getUnreadChatSummary(userId: number): ChatUnreadSummary {
   }
 
   const groupLastReadId = readMap.get('group') ?? 0;
-  const groupRow = db
-    .prepare(
-      `SELECT COUNT(*) AS cnt
-       FROM chat_messages
-       WHERE receiver_id IS NULL AND sender_id != ? AND id > ?`
-    )
-    .get(userId, groupLastReadId) as { cnt: number };
+  const groupRow = await dbGet<{ cnt: number }>(
+    `SELECT COUNT(*) AS cnt
+     FROM chat_messages
+     WHERE receiver_id IS NULL AND sender_id != ? AND id > ?`,
+    [userId, groupLastReadId]
+  );
   const groupUnread = Number(groupRow?.cnt ?? 0);
 
-  const dmRows = db
-    .prepare(
-      `SELECT sender_id, COUNT(*) AS cnt
-       FROM chat_messages
-       WHERE receiver_id = ? AND is_read = 0
-       GROUP BY sender_id`
-    )
-    .all(userId) as Array<{ sender_id: number; cnt: number }>;
+  const dmRows = await dbAll<{ sender_id: number; cnt: number }>(
+    `SELECT sender_id, COUNT(*) AS cnt
+     FROM chat_messages
+     WHERE receiver_id = ? AND is_read = 0
+     GROUP BY sender_id`,
+    [userId]
+  );
 
   const byPeer: Record<number, number> = {};
   let directUnread = 0;
@@ -1232,25 +1219,25 @@ export function getUnreadChatSummary(userId: number): ChatUnreadSummary {
   };
 }
 
-export function getUnseenDamageCount(userId: number, role: UserRole): number {
+export async function getUnseenDamageCount(userId: number, role: UserRole): Promise<number> {
   if (role !== 'SUPER_ADMIN' && role !== 'ADMIN') return 0;
-  const row = db
-    .prepare('SELECT last_seen_damage_id FROM damage_reads WHERE user_id = ?')
-    .get(userId) as { last_seen_damage_id: number } | undefined;
+  const row = await dbGet<{ last_seen_damage_id: number }>(
+    'SELECT last_seen_damage_id FROM damage_reads WHERE user_id = ?',
+    [userId]
+  );
   const lastSeenId = Number(row?.last_seen_damage_id ?? 0);
 
-  const countRow = db
-    .prepare(
-      `SELECT COUNT(*) AS cnt
-       FROM damage_logs
-       WHERE id > ? AND COALESCE(reported_by, 0) != ?`
-    )
-    .get(lastSeenId, userId) as { cnt: number };
+  const countRow = await dbGet<{ cnt: number }>(
+    `SELECT COUNT(*) AS cnt
+     FROM damage_logs
+     WHERE id > ? AND COALESCE(reported_by, 0) != ?`,
+    [lastSeenId, userId]
+  );
 
   return Number(countRow?.cnt ?? 0);
 }
 
-export function insertActivityNotification(params: {
+export async function insertActivityNotification(params: {
   kind: LiveNotification['kind'];
   title: string;
   message: string;
@@ -1260,15 +1247,13 @@ export function insertActivityNotification(params: {
   peerId?: number | 'group';
   refId?: number;
   createdAt?: string;
-}): LiveNotification {
+}): Promise<LiveNotification> {
   const createdAt = params.createdAt ?? new Date().toISOString();
   const peerStr = params.peerId !== undefined ? String(params.peerId) : null;
-  const info = db
-    .prepare(
-      `INSERT INTO activity_notifications (kind, title, message, actor_id, target_role, target_user_id, peer_id, ref_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
+  const dbId = await dbInsert(
+    `INSERT INTO activity_notifications (kind, title, message, actor_id, target_role, target_user_id, peer_id, ref_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
       params.kind,
       params.title,
       params.message,
@@ -1277,10 +1262,10 @@ export function insertActivityNotification(params: {
       params.targetUserId ?? null,
       peerStr,
       params.refId ?? null,
-      createdAt
-    );
+      createdAt,
+    ]
+  );
 
-  const dbId = Number(info.lastInsertRowid);
   const notification: LiveNotification = {
     id: `act-${dbId}`,
     kind: params.kind,
@@ -1293,46 +1278,39 @@ export function insertActivityNotification(params: {
   return notification;
 }
 
-export function clearActivityAlertsForUser(userId: number): number {
-  const maxRow = db
-    .prepare('SELECT COALESCE(MAX(id), 0) AS max_id FROM activity_notifications')
-    .get() as { max_id: number };
+export async function clearActivityAlertsForUser(userId: number): Promise<number> {
+  const maxRow = await dbGet<{ max_id: number }>('SELECT COALESCE(MAX(id), 0) AS max_id FROM activity_notifications');
   const maxId = Number(maxRow?.max_id ?? 0);
   const now = new Date().toISOString();
-  db.prepare(
+  await dbRun(
     `INSERT INTO user_notification_cursors (user_id, last_cleared_id, updated_at)
      VALUES (?, ?, ?)
-     ON CONFLICT(user_id) DO UPDATE SET last_cleared_id = MAX(user_notification_cursors.last_cleared_id, excluded.last_cleared_id), updated_at = excluded.updated_at`
-  ).run(userId, maxId, now);
+     ON CONFLICT(user_id) DO UPDATE SET last_cleared_id = ${sqlGreatest(
+       'user_notification_cursors.last_cleared_id',
+       'excluded.last_cleared_id'
+     )}, updated_at = excluded.updated_at`,
+    [userId, maxId, now]
+  );
   return maxId;
 }
 
-export function buildActiveAlertsForUser(
+export async function buildActiveAlertsForUser(
   role: UserRole,
   userId: number,
   perms: SellerPermissions
-): LiveNotification[] {
+): Promise<LiveNotification[]> {
   const alerts: LiveNotification[] = [];
   const isAdmin = role === 'SUPER_ADMIN' || role === 'ADMIN';
   const coveredKindRef = new Set<string>();
 
-  const cursorRow = db
-    .prepare('SELECT last_cleared_id FROM user_notification_cursors WHERE user_id = ?')
-    .get(userId) as { last_cleared_id: number } | undefined;
+  const cursorRow = await dbGet<{ last_cleared_id: number }>(
+    'SELECT last_cleared_id FROM user_notification_cursors WHERE user_id = ?',
+    [userId]
+  );
   const lastClearedId = Number(cursorRow?.last_cleared_id ?? 0);
   const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
 
-  const activityRows = db
-    .prepare(
-      `SELECT id, kind, title, message, actor_id, target_role, target_user_id, peer_id, ref_id, created_at
-       FROM activity_notifications
-       WHERE id > ?
-         AND created_at >= ?
-         AND COALESCE(actor_id, 0) != ?
-       ORDER BY id DESC
-       LIMIT 45`
-    )
-    .all(lastClearedId, sevenDaysAgo, userId) as Array<{
+  const activityRows = await dbAll<{
     id: number;
     kind: LiveNotification['kind'];
     title: string;
@@ -1343,7 +1321,16 @@ export function buildActiveAlertsForUser(
     peer_id: string | null;
     ref_id: number | null;
     created_at: string;
-  }>;
+  }>(
+    `SELECT id, kind, title, message, actor_id, target_role, target_user_id, peer_id, ref_id, created_at
+     FROM activity_notifications
+     WHERE id > ?
+       AND created_at >= ?
+       AND COALESCE(actor_id, 0) != ?
+     ORDER BY id DESC
+     LIMIT 45`,
+    [lastClearedId, sevenDaysAgo, userId]
+  );
 
   for (const row of activityRows) {
     if (row.target_role === 'ADMIN' && !isAdmin) continue;
@@ -1371,17 +1358,15 @@ export function buildActiveAlertsForUser(
   }
 
   if (isAdmin) {
-    const lowStock = db
-      .prepare(
-        'SELECT id, name, stock_quantity, low_stock_alert, updated_at FROM products WHERE stock_quantity <= low_stock_alert ORDER BY stock_quantity ASC LIMIT 15'
-      )
-      .all() as Array<{
+    const lowStock = await dbAll<{
       id: number;
       name: string;
       stock_quantity: number;
       low_stock_alert: number;
       updated_at: string;
-    }>;
+    }>(
+      'SELECT id, name, stock_quantity, low_stock_alert, updated_at FROM products WHERE stock_quantity <= low_stock_alert ORDER BY stock_quantity ASC LIMIT 15'
+    );
     for (const p of lowStock) {
       alerts.push({
         id: `active-low-${p.id}`,
@@ -1393,23 +1378,21 @@ export function buildActiveAlertsForUser(
       });
     }
 
-    const pendingReturns = db
-      .prepare(
-        `SELECT rr.id, inv.invoice_number, ii.product_name_snapshot, rr.return_quantity, rr.return_reason, rr.created_at
-         FROM return_requests rr
-         JOIN invoices inv ON inv.id = rr.invoice_id
-         JOIN invoice_items ii ON ii.id = rr.invoice_item_id
-         WHERE rr.status = 'PENDING'
-         ORDER BY rr.id DESC LIMIT 15`
-      )
-      .all() as Array<{
+    const pendingReturns = await dbAll<{
       id: number;
       invoice_number: number;
       product_name_snapshot: string;
       return_quantity: number;
       return_reason: string;
       created_at: string;
-    }>;
+    }>(
+      `SELECT rr.id, inv.invoice_number, ii.product_name_snapshot, rr.return_quantity, rr.return_reason, rr.created_at
+       FROM return_requests rr
+       JOIN invoices inv ON inv.id = rr.invoice_id
+       JOIN invoice_items ii ON ii.id = rr.invoice_item_id
+       WHERE rr.status = 'PENDING'
+       ORDER BY rr.id DESC LIMIT 15`
+    );
     for (const rr of pendingReturns) {
       if (coveredKindRef.has(`RETURN_REQUEST:${rr.id}`)) continue;
       alerts.push({
@@ -1422,28 +1405,28 @@ export function buildActiveAlertsForUser(
       });
     }
 
-    const damageReadRow = db
-      .prepare('SELECT last_seen_damage_id FROM damage_reads WHERE user_id = ?')
-      .get(userId) as { last_seen_damage_id: number } | undefined;
+    const damageReadRow = await dbGet<{ last_seen_damage_id: number }>(
+      'SELECT last_seen_damage_id FROM damage_reads WHERE user_id = ?',
+      [userId]
+    );
     const lastSeenDamageId = Number(damageReadRow?.last_seen_damage_id ?? 0);
 
-    const unseenDamages = db
-      .prepare(
-        `SELECT dl.id, dl.product_name_snapshot, dl.quantity, dl.reason, dl.created_at,
-                COALESCE(u.name, 'حساب محذوف') AS reporter_name
-         FROM damage_logs dl
-         LEFT JOIN users u ON u.id = dl.reported_by
-         WHERE dl.id > ? AND COALESCE(dl.reported_by, 0) != ?
-         ORDER BY dl.id DESC LIMIT 15`
-      )
-      .all(lastSeenDamageId, userId) as Array<{
+    const unseenDamages = await dbAll<{
       id: number;
       product_name_snapshot: string;
       quantity: number;
       reason: string;
       created_at: string;
       reporter_name: string;
-    }>;
+    }>(
+      `SELECT dl.id, dl.product_name_snapshot, dl.quantity, dl.reason, dl.created_at,
+              COALESCE(u.name, 'حساب محذوف') AS reporter_name
+       FROM damage_logs dl
+       LEFT JOIN users u ON u.id = dl.reported_by
+       WHERE dl.id > ? AND COALESCE(dl.reported_by, 0) != ?
+       ORDER BY dl.id DESC LIMIT 15`,
+      [lastSeenDamageId, userId]
+    );
     for (const d of unseenDamages) {
       if (coveredKindRef.has(`DAMAGE:${d.id}`)) continue;
       alerts.push({
@@ -1456,16 +1439,20 @@ export function buildActiveAlertsForUser(
       });
     }
 
-    const unreadTeamNotes = db
-      .prepare(
-        `SELECT n.id, COALESCE(u.name, 'عضو فريق') AS author_name, n.content, n.created_at
-         FROM notes n
-         LEFT JOIN users u ON u.id = n.author_id
-         LEFT JOIN note_reads nr ON nr.note_id = n.id AND nr.user_id = ?
-         WHERE n.author_id != ? AND nr.note_id IS NULL AND (n.target_user_id IS NULL OR n.target_user_id = ?)
-         ORDER BY n.id DESC LIMIT 15`
-      )
-      .all(userId, userId, userId) as Array<{ id: number; author_name: string; content: string; created_at: string }>;
+    const unreadTeamNotes = await dbAll<{
+      id: number;
+      author_name: string;
+      content: string;
+      created_at: string;
+    }>(
+      `SELECT n.id, COALESCE(u.name, 'عضو فريق') AS author_name, n.content, n.created_at
+       FROM notes n
+       LEFT JOIN users u ON u.id = n.author_id
+       LEFT JOIN note_reads nr ON nr.note_id = n.id AND nr.user_id = ?
+       WHERE n.author_id != ? AND nr.note_id IS NULL AND (n.target_user_id IS NULL OR n.target_user_id = ?)
+       ORDER BY n.id DESC LIMIT 15`,
+      [userId, userId, userId]
+    );
     for (const n of unreadTeamNotes) {
       if (coveredKindRef.has(`NOTE:${n.id}`)) continue;
       alerts.push({
@@ -1479,23 +1466,22 @@ export function buildActiveAlertsForUser(
     }
   } else {
     if (perms.can_request_return) {
-      const approvedReturns = db
-        .prepare(
-          `SELECT rr.id, inv.invoice_number, ii.product_name_snapshot, rr.return_quantity, rr.approved_at, rr.created_at
-           FROM return_requests rr
-           JOIN invoices inv ON inv.id = rr.invoice_id
-           JOIN invoice_items ii ON ii.id = rr.invoice_item_id
-           WHERE rr.status = 'APPROVED' AND (rr.requested_by = ? OR inv.seller_id = ?)
-           ORDER BY rr.id DESC LIMIT 15`
-        )
-        .all(userId, userId) as Array<{
+      const approvedReturns = await dbAll<{
         id: number;
         invoice_number: number;
         product_name_snapshot: string;
         return_quantity: number;
         approved_at: string | null;
         created_at: string;
-      }>;
+      }>(
+        `SELECT rr.id, inv.invoice_number, ii.product_name_snapshot, rr.return_quantity, rr.approved_at, rr.created_at
+         FROM return_requests rr
+         JOIN invoices inv ON inv.id = rr.invoice_id
+         JOIN invoice_items ii ON ii.id = rr.invoice_item_id
+         WHERE rr.status = 'APPROVED' AND (rr.requested_by = ? OR inv.seller_id = ?)
+         ORDER BY rr.id DESC LIMIT 15`,
+        [userId, userId]
+      );
       for (const rr of approvedReturns) {
         if (coveredKindRef.has(`RETURN_APPROVED:${rr.id}`)) continue;
         alerts.push({
@@ -1510,18 +1496,22 @@ export function buildActiveAlertsForUser(
     }
 
     if (perms.can_use_notes_chat) {
-      const unreadAdminNotes = db
-        .prepare(
-          `SELECT n.id, COALESCE(u.name, 'الإدارة') AS author_name, n.content, n.created_at
-           FROM notes n
-           LEFT JOIN users u ON u.id = n.author_id
-           LEFT JOIN note_reads nr ON nr.note_id = n.id AND nr.user_id = ?
-           WHERE u.role IN ('SUPER_ADMIN', 'ADMIN')
-             AND (n.target_user_id IS NULL OR n.target_user_id = ?)
-             AND nr.note_id IS NULL
-           ORDER BY n.id DESC LIMIT 15`
-        )
-        .all(userId, userId) as Array<{ id: number; author_name: string; content: string; created_at: string }>;
+      const unreadAdminNotes = await dbAll<{
+        id: number;
+        author_name: string;
+        content: string;
+        created_at: string;
+      }>(
+        `SELECT n.id, COALESCE(u.name, 'الإدارة') AS author_name, n.content, n.created_at
+         FROM notes n
+         LEFT JOIN users u ON u.id = n.author_id
+         LEFT JOIN note_reads nr ON nr.note_id = n.id AND nr.user_id = ?
+         WHERE u.role IN ('SUPER_ADMIN', 'ADMIN')
+           AND (n.target_user_id IS NULL OR n.target_user_id = ?)
+           AND nr.note_id IS NULL
+         ORDER BY n.id DESC LIMIT 15`,
+        [userId, userId]
+      );
       for (const n of unreadAdminNotes) {
         if (coveredKindRef.has(`NOTE:${n.id}`)) continue;
         alerts.push({
@@ -1536,7 +1526,6 @@ export function buildActiveAlertsForUser(
     }
   }
 
-  // Unread Live Chat messages (direct & team group) for both Admins and authorized Sellers
   if (isAdmin || perms.can_use_notes_chat) {
     const formatChatAlertPreview = (msg: string, attName: string | null, attType: string | null) => {
       if (msg.trim()) return msg;
@@ -1545,15 +1534,7 @@ export function buildActiveAlertsForUser(
       return 'رسالة جديدة';
     };
 
-    const unreadDirectMessages = db
-      .prepare(
-        `SELECT cm.id, cm.sender_id, u.name AS sender_name, cm.message, cm.attachment_name, cm.attachment_type, cm.created_at
-         FROM chat_messages cm
-         JOIN users u ON u.id = cm.sender_id
-         WHERE cm.receiver_id = ? AND cm.is_read = 0
-         ORDER BY cm.id DESC LIMIT 12`
-      )
-      .all(userId) as Array<{
+    const unreadDirectMessages = await dbAll<{
       id: number;
       sender_id: number;
       sender_name: string;
@@ -1561,7 +1542,14 @@ export function buildActiveAlertsForUser(
       attachment_name: string | null;
       attachment_type: string | null;
       created_at: string;
-    }>;
+    }>(
+      `SELECT cm.id, cm.sender_id, u.name AS sender_name, cm.message, cm.attachment_name, cm.attachment_type, cm.created_at
+       FROM chat_messages cm
+       JOIN users u ON u.id = cm.sender_id
+       WHERE cm.receiver_id = ? AND cm.is_read = 0
+       ORDER BY cm.id DESC LIMIT 12`,
+      [userId]
+    );
 
     for (const cm of unreadDirectMessages) {
       alerts.push({
@@ -1575,20 +1563,13 @@ export function buildActiveAlertsForUser(
       });
     }
 
-    const groupReadRow = db
-      .prepare("SELECT last_read_id FROM chat_reads WHERE user_id = ? AND thread_key = 'group'")
-      .get(userId) as { last_read_id: number } | undefined;
+    const groupReadRow = await dbGet<{ last_read_id: number }>(
+      "SELECT last_read_id FROM chat_reads WHERE user_id = ? AND thread_key = 'group'",
+      [userId]
+    );
     const groupLastReadId = Number(groupReadRow?.last_read_id ?? 0);
 
-    const unreadGroupMessages = db
-      .prepare(
-        `SELECT cm.id, cm.sender_id, u.name AS sender_name, cm.message, cm.attachment_name, cm.attachment_type, cm.created_at
-         FROM chat_messages cm
-         JOIN users u ON u.id = cm.sender_id
-         WHERE cm.receiver_id IS NULL AND cm.sender_id != ? AND cm.id > ?
-         ORDER BY cm.id DESC LIMIT 10`
-      )
-      .all(userId, groupLastReadId) as Array<{
+    const unreadGroupMessages = await dbAll<{
       id: number;
       sender_id: number;
       sender_name: string;
@@ -1596,7 +1577,14 @@ export function buildActiveAlertsForUser(
       attachment_name: string | null;
       attachment_type: string | null;
       created_at: string;
-    }>;
+    }>(
+      `SELECT cm.id, cm.sender_id, u.name AS sender_name, cm.message, cm.attachment_name, cm.attachment_type, cm.created_at
+       FROM chat_messages cm
+       JOIN users u ON u.id = cm.sender_id
+       WHERE cm.receiver_id IS NULL AND cm.sender_id != ? AND cm.id > ?
+       ORDER BY cm.id DESC LIMIT 10`,
+      [userId, groupLastReadId]
+    );
 
     for (const cm of unreadGroupMessages) {
       alerts.push({
@@ -1615,19 +1603,19 @@ export function buildActiveAlertsForUser(
   return alerts.slice(0, 35);
 }
 
-export function listExchangeRates(): CurrencyExchangeRate[] {
-  return db
-    .prepare('SELECT currency_name, rate_to_egp, updated_at FROM currency_exchange_rates ORDER BY currency_name ASC')
-    .all() as unknown as CurrencyExchangeRate[];
+export async function listExchangeRates(): Promise<CurrencyExchangeRate[]> {
+  return dbAll<CurrencyExchangeRate>(
+    'SELECT currency_name, rate_to_egp, updated_at FROM currency_exchange_rates ORDER BY currency_name ASC'
+  );
 }
 
-export function listBazaarExpenses(filter?: {
+export async function listBazaarExpenses(filter?: {
   date?: string;
   fromDate?: string;
   toDate?: string;
   month?: string;
   year?: string;
-}): BazaarExpense[] {
+}): Promise<BazaarExpense[]> {
   let sql = `
     SELECT id, COALESCE(NULLIF(TRIM(group_title), ''), 'مصروفات عامة') AS group_title,
            title, category, amount_egp, expense_date, notes, created_by, created_at
@@ -1649,10 +1637,10 @@ export function listBazaarExpenses(filter?: {
     params.push(filter.year);
   }
   sql += ' ORDER BY expense_date ASC, group_title ASC, id ASC LIMIT 500';
-  return db.prepare(sql).all(...params) as unknown as BazaarExpense[];
+  return dbAll<BazaarExpense>(sql, params);
 }
 
-export function buildSuperAdminProfitSummary(options: {
+export async function buildSuperAdminProfitSummary(options: {
   period?: ReportPeriodMode;
   date?: string;
   fromDate?: string;
@@ -1660,13 +1648,13 @@ export function buildSuperAdminProfitSummary(options: {
   month?: string;
   year?: string;
   sellerId?: number;
-}): SuperAdminProfitSummary {
+}): Promise<SuperAdminProfitSummary> {
   const now = new Date();
   const todayPrefix = now.toISOString().slice(0, 10);
   const monthPrefix = now.toISOString().slice(0, 7);
   const yearPrefix = now.toISOString().slice(0, 4);
 
-  const period: ReportPeriodMode = options.period ?? (options.date ? 'today' : 'today');
+  const period: ReportPeriodMode = options.period ?? 'today';
   const targetDate = options.date ?? todayPrefix;
   const targetMonth = options.month ?? monthPrefix;
   const targetYear = options.year ?? yearPrefix;
@@ -1694,10 +1682,10 @@ export function buildSuperAdminProfitSummary(options: {
     scopeLabel = 'التقرير الكلي الشامل';
   }
 
-  const savedRates = listExchangeRates();
+  const savedRates = await listExchangeRates();
   const rateMap = new Map<string, number>();
   for (const r of savedRates) {
-    if (r.rate_to_egp > 0) {
+    if (Number(r.rate_to_egp) > 0) {
       rateMap.set(r.currency_name, Number(r.rate_to_egp));
     }
   }
@@ -1730,7 +1718,7 @@ export function buildSuperAdminProfitSummary(options: {
   }
   invSql += ' ORDER BY invoice_number ASC';
 
-  const invRows = db.prepare(invSql).all(...invParams) as Array<{
+  const invRows = await dbAll<{
     id: number;
     invoice_number: number;
     seller_id: number | null;
@@ -1738,12 +1726,12 @@ export function buildSuperAdminProfitSummary(options: {
     currency_name: string;
     currency_symbol: string;
     created_at: string;
-  }>;
+  }>(invSql, invParams);
 
   let dmgSql = `
     SELECT dl.id, dl.product_id, dl.product_name_snapshot, dl.reported_by,
            COALESCE(u.name, 'حساب محذوف') AS reporter_name, dl.quantity, dl.unit_wholesale_price_snapshot,
-           ROUND(dl.quantity * dl.unit_wholesale_price_snapshot, 2) AS total_wholesale_cost,
+           ${sqlRound2('dl.quantity * dl.unit_wholesale_price_snapshot')} AS total_wholesale_cost,
            dl.currency_name, dl.reason, dl.created_at
     FROM damage_logs dl
     LEFT JOIN users u ON u.id = dl.reported_by
@@ -1769,11 +1757,13 @@ export function buildSuperAdminProfitSummary(options: {
   }
   dmgSql += ' ORDER BY dl.id DESC';
 
-  const damageLogs = db.prepare(dmgSql).all(...dmgParams) as unknown as DamageLogAdmin[];
-  const totalDamagedPieces = damageLogs.reduce((acc, d) => acc + d.quantity, 0);
-  const totalDamageCostEgp = Number(damageLogs.reduce((acc, d) => acc + d.total_wholesale_cost, 0).toFixed(2));
+  const damageLogs = await dbAll<DamageLogAdmin>(dmgSql, dmgParams);
+  const totalDamagedPieces = damageLogs.reduce((acc, d) => acc + Number(d.quantity ?? 0), 0);
+  const totalDamageCostEgp = Number(
+    damageLogs.reduce((acc, d) => acc + Number(d.total_wholesale_cost ?? 0), 0).toFixed(2)
+  );
 
-  const expenses = listBazaarExpenses(
+  const expenses = await listBazaarExpenses(
     period === 'today'
       ? { date: targetDate }
       : period === 'range'
@@ -1787,16 +1777,14 @@ export function buildSuperAdminProfitSummary(options: {
   const totalExpensesEgp = Number(expenses.reduce((acc, ex) => acc + Number(ex.amount_egp || 0), 0).toFixed(2));
 
   const userRates = new Map<number, number>();
-  const userRows = db
-    .prepare('SELECT id, name, role, commission_rate, fixed_salary, is_active FROM users ORDER BY id ASC')
-    .all() as Array<{
+  const userRows = await dbAll<{
     id: number;
     name: string;
     role: UserRole;
     commission_rate: number;
     fixed_salary: number;
     is_active: number;
-  }>;
+  }>('SELECT id, name, role, commission_rate, fixed_salary, is_active FROM users ORDER BY id ASC');
   for (const u of userRows) {
     userRates.set(u.id, Number(u.commission_rate ?? 0));
   }
@@ -1812,7 +1800,6 @@ export function buildSuperAdminProfitSummary(options: {
     commission_amount: number;
   }
 
-  // Only populate currencies that actually appeared in sales (never force EGP first or show 0 EGP rows!)
   const currencyMap = new Map<string, CurAcc>();
   const ensureCurrency = (name: string, symbol: string): CurAcc => {
     const existing = currencyMap.get(name);
@@ -1839,19 +1826,17 @@ export function buildSuperAdminProfitSummary(options: {
   if (invRows.length > 0) {
     const ids = invRows.map((r) => r.id);
     const placeholders = ids.map(() => '?').join(',');
-    const items = db
-      .prepare(
-        `SELECT id, invoice_id, product_id, product_name_snapshot, quantity, unit_sell_price,
-                unit_wholesale_price_snapshot, currency_name, currency_symbol, returned_quantity
-         FROM invoice_items WHERE invoice_id IN (${placeholders}) ORDER BY id ASC`
-      )
-      .all(...ids) as unknown as InvoiceItemAdmin[];
+    const items = await dbAll<InvoiceItemAdmin>(
+      `SELECT id, invoice_id, product_id, product_name_snapshot, quantity, unit_sell_price,
+              unit_wholesale_price_snapshot, currency_name, currency_symbol, returned_quantity
+       FROM invoice_items WHERE invoice_id IN (${placeholders}) ORDER BY id ASC`,
+      ids
+    );
 
-    const reasons = db
-      .prepare(
-        `SELECT invoice_id, return_reason FROM return_requests WHERE invoice_id IN (${placeholders}) AND status IN ('PENDING', 'APPROVED', 'COMPLETED')`
-      )
-      .all(...ids) as Array<{ invoice_id: number; return_reason: string }>;
+    const reasons = await dbAll<{ invoice_id: number; return_reason: string }>(
+      `SELECT invoice_id, return_reason FROM return_requests WHERE invoice_id IN (${placeholders}) AND status IN ('PENDING', 'APPROVED', 'COMPLETED')`,
+      ids
+    );
 
     const itemsByInv = new Map<number, InvoiceItemAdmin[]>();
     for (const item of items) {
@@ -1875,17 +1860,21 @@ export function buildSuperAdminProfitSummary(options: {
       let totalReturned = 0;
 
       for (const item of invItems) {
-        const activeQty = Math.max(0, item.quantity - item.returned_quantity);
-        const itemNet = activeQty * item.unit_sell_price;
-        const itemWholesale = activeQty * item.unit_wholesale_price_snapshot;
-        grossTotal += item.unit_sell_price * item.quantity;
+        const qty = Number(item.quantity);
+        const retQty = Number(item.returned_quantity);
+        const sellPrice = Number(item.unit_sell_price);
+        const wholesalePrice = Number(item.unit_wholesale_price_snapshot);
+        const activeQty = Math.max(0, qty - retQty);
+        const itemNet = activeQty * sellPrice;
+        const itemWholesale = activeQty * wholesalePrice;
+        grossTotal += sellPrice * qty;
         netTotal += itemNet;
         activeCount += activeQty;
-        totalReturned += item.returned_quantity;
+        totalReturned += retQty;
 
         const cAcc = ensureCurrency(item.currency_name, item.currency_symbol);
         cAcc.pieces_sold += activeQty;
-        cAcc.pieces_returned += item.returned_quantity;
+        cAcc.pieces_returned += retQty;
         cAcc.net_sales += itemNet;
         cAcc.wholesale_cost_egp += itemWholesale;
         cAcc.commission_amount += (itemNet * sellerRate) / 100;
@@ -1905,7 +1894,7 @@ export function buildSuperAdminProfitSummary(options: {
           wholesale_cost_egp: 0,
         };
         sp.pieces_sold += activeQty;
-        sp.pieces_returned += item.returned_quantity;
+        sp.pieces_returned += retQty;
         sp.net_sales += itemNet;
         sp.wholesale_cost_egp += itemWholesale;
         soldProductMap.set(spKey, sp);
@@ -1997,7 +1986,6 @@ export function buildSuperAdminProfitSummary(options: {
       };
     });
 
-  // Build seller payouts summary (Fixed Monthly Salary + Commission)
   const sellerStatsMap = new Map<
     number,
     {
@@ -2072,7 +2060,7 @@ export function buildSuperAdminProfitSummary(options: {
   );
 
   const supplierPurchasesData = !options.sellerId
-    ? querySupplierPurchasesForPeriod(period, targetDate, range, targetMonth, targetYear)
+    ? await querySupplierPurchasesForPeriod(period, targetDate, range, targetMonth, targetYear)
     : {
         orders: [],
         totals: {
@@ -2146,21 +2134,23 @@ export function buildSuperAdminProfitSummary(options: {
   };
 }
 
-export function listCategories(): CategoryItem[] {
-  return db
-    .prepare(
-      `SELECT c.id, c.name, c.created_at,
-              (SELECT COUNT(*) FROM products p WHERE COALESCE(NULLIF(TRIM(p.category), ''), 'عام') = c.name) AS products_count
-       FROM categories c
-       ORDER BY CASE WHEN c.name = 'عام' THEN 0 ELSE 1 END, c.id ASC`
-    )
-    .all() as unknown as CategoryItem[];
+export async function listCategories(): Promise<CategoryItem[]> {
+  const rows = await dbAll<CategoryItem>(
+    `SELECT c.id, c.name, c.created_at,
+            (SELECT COUNT(*) FROM products p WHERE COALESCE(NULLIF(TRIM(p.category), ''), 'عام') = c.name) AS products_count
+     FROM categories c
+     ORDER BY CASE WHEN c.name = 'عام' THEN 0 ELSE 1 END, c.id ASC`
+  );
+  return rows.map((r) => ({
+    ...r,
+    products_count: Number(r.products_count ?? 0),
+  }));
 }
 
-export function buildBestSellersReport(
+export async function buildBestSellersReport(
   period: BestSellersPeriod = 'all',
   category = 'ALL'
-): BestSellersReport {
+): Promise<BestSellersReport> {
   const now = new Date();
   const todayStr = now.toISOString().slice(0, 10);
   const weekAgo = new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -2192,29 +2182,7 @@ export function buildBestSellersReport(
 
   const whereClause = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
 
-  const rows = db
-    .prepare(
-      `SELECT
-         ii.invoice_id,
-         ii.product_id,
-         ii.product_name_snapshot,
-         ii.quantity,
-         ii.returned_quantity,
-         ii.unit_sell_price,
-         ii.currency_name,
-         ii.currency_symbol,
-         p.name AS current_name,
-         p.sku,
-         p.barcode,
-         COALESCE(NULLIF(TRIM(p.category), ''), 'عام') AS category,
-         p.stock_quantity AS current_stock,
-         p.low_stock_alert
-       FROM invoice_items ii
-       JOIN invoices inv ON inv.id = ii.invoice_id
-       LEFT JOIN products p ON p.id = ii.product_id
-       ${whereClause}`
-    )
-    .all(...params) as Array<{
+  const rows = await dbAll<{
     invoice_id: number;
     product_id: number | null;
     product_name_snapshot: string;
@@ -2229,7 +2197,28 @@ export function buildBestSellersReport(
     category: string;
     current_stock: number | null;
     low_stock_alert: number | null;
-  }>;
+  }>(
+    `SELECT
+       ii.invoice_id,
+       ii.product_id,
+       ii.product_name_snapshot,
+       ii.quantity,
+       ii.returned_quantity,
+       ii.unit_sell_price,
+       ii.currency_name,
+       ii.currency_symbol,
+       p.name AS current_name,
+       p.sku,
+       p.barcode,
+       COALESCE(NULLIF(TRIM(p.category), ''), 'عام') AS category,
+       p.stock_quantity AS current_stock,
+       p.low_stock_alert
+     FROM invoice_items ii
+     JOIN invoices inv ON inv.id = ii.invoice_id
+     LEFT JOIN products p ON p.id = ii.product_id
+     ${whereClause}`,
+    params
+  );
 
   const grouped = new Map<
     string,
@@ -2269,12 +2258,14 @@ export function buildBestSellersReport(
       currencies: new Map(),
     };
 
-    const netQty = Math.max(0, r.quantity - r.returned_quantity);
-    existing.gross_sold_quantity += r.quantity;
-    existing.returned_quantity += r.returned_quantity;
+    const qty = Number(r.quantity);
+    const retQty = Number(r.returned_quantity);
+    const netQty = Math.max(0, qty - retQty);
+    existing.gross_sold_quantity += qty;
+    existing.returned_quantity += retQty;
     existing.net_sold_quantity += netQty;
     totalNetPieces += netQty;
-    totalReturnedPieces += r.returned_quantity;
+    totalReturnedPieces += retQty;
 
     if (netQty > 0) {
       existing.invoiceIds.add(r.invoice_id);
@@ -2283,7 +2274,7 @@ export function buildBestSellersReport(
         currency_symbol: r.currency_symbol,
         net_sales: 0,
       };
-      curBucket.net_sales += netQty * r.unit_sell_price;
+      curBucket.net_sales += netQty * Number(r.unit_sell_price);
       existing.currencies.set(r.currency_name, curBucket);
     }
 
@@ -2319,37 +2310,8 @@ export function buildBestSellersReport(
   };
 }
 
-export function buildSuppliersDashboardData(): SuppliersDashboardData {
-  const orderRows = db
-    .prepare(
-      `SELECT
-         so.id,
-         so.supplier_id,
-         s.name AS supplier_name,
-         s.phone AS supplier_phone,
-         so.product_id,
-         p.name AS product_name,
-         p.sku AS product_sku,
-         so.item_name,
-         so.category,
-         so.quantity,
-         so.unit_cost_egp,
-         so.total_cost_egp,
-         so.paid_egp,
-         so.status,
-         so.order_date,
-         so.expected_date,
-         so.received_at,
-         so.notes,
-         u.name AS created_by_name,
-         so.created_at
-       FROM supplier_orders so
-       JOIN suppliers s ON s.id = so.supplier_id
-       LEFT JOIN products p ON p.id = so.product_id
-       LEFT JOIN users u ON u.id = so.created_by
-       ORDER BY so.id DESC`
-    )
-    .all() as Array<{
+export async function buildSuppliersDashboardData(): Promise<SuppliersDashboardData> {
+  const orderRows = await dbAll<{
     id: number;
     supplier_id: number;
     supplier_name: string;
@@ -2370,19 +2332,45 @@ export function buildSuppliersDashboardData(): SuppliersDashboardData {
     notes: string | null;
     created_by_name: string | null;
     created_at: string;
-  }>;
+  }>(
+    `SELECT
+       so.id,
+       so.supplier_id,
+       s.name AS supplier_name,
+       s.phone AS supplier_phone,
+       so.product_id,
+       p.name AS product_name,
+       p.sku AS product_sku,
+       so.item_name,
+       so.category,
+       so.quantity,
+       so.unit_cost_egp,
+       so.total_cost_egp,
+       so.paid_egp,
+       so.status,
+       so.order_date,
+       so.expected_date,
+       so.received_at,
+       so.notes,
+       u.name AS created_by_name,
+       so.created_at
+     FROM supplier_orders so
+     JOIN suppliers s ON s.id = so.supplier_id
+     LEFT JOIN products p ON p.id = so.product_id
+     LEFT JOIN users u ON u.id = so.created_by
+     ORDER BY so.id DESC`
+  );
 
   const orders: SupplierOrderItem[] = orderRows.map((o) => ({
     ...o,
+    quantity: Number(o.quantity ?? 0),
     unit_cost_egp: Number(Number(o.unit_cost_egp || 0).toFixed(2)),
     total_cost_egp: Number(Number(o.total_cost_egp || 0).toFixed(2)),
     paid_egp: Number(Number(o.paid_egp || 0).toFixed(2)),
     remaining_egp: Number(Math.max(0, Number(o.total_cost_egp || 0) - Number(o.paid_egp || 0)).toFixed(2)),
   }));
 
-  const supplierBaseRows = db
-    .prepare('SELECT id, name, phone, specialty, address, notes, created_at FROM suppliers ORDER BY id DESC')
-    .all() as Array<{
+  const supplierBaseRows = await dbAll<{
     id: number;
     name: string;
     phone: string | null;
@@ -2390,7 +2378,7 @@ export function buildSuppliersDashboardData(): SuppliersDashboardData {
     address: string | null;
     notes: string | null;
     created_at: string;
-  }>;
+  }>('SELECT id, name, phone, specialty, address, notes, created_at FROM suppliers ORDER BY id DESC');
 
   const supplierStats = new Map<
     number,

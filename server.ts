@@ -76,8 +76,9 @@ setRealtimeHooks({
   },
 });
 
-const PORT = Number(process.env.PORT ?? 3000);
 const isProduction = process.env.NODE_ENV === 'production';
+const rawPort = Number(process.env.PORT ?? 3000);
+const PORT = !isProduction && rawPort === 8080 ? 3000 : Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 3000;
 
 async function startServer() {
   await ensureDbReady();

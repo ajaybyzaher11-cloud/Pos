@@ -272,6 +272,8 @@ async function cleanupUnreferencedBrandingUrls(candidateUrls: Array<string | nul
   const active = new Set(
     [
       await getAppSetting('system_logo_url'),
+      await getAppSetting('system_logo_192_url'),
+      await getAppSetting('system_logo_maskable_url'),
       await getAppSetting('group_avatar_url'),
       await getAppSetting('team_avatar_url'),
     ].filter((u): u is string => Boolean(u && u.length > 0))
@@ -2656,12 +2658,133 @@ export function createExpressApp(): express.Express {
     })
   );
 
+  const sendDynamicManifest = asyncHandler(async (_req: Request, res: Response) => {
+    let sys: SystemSettings = {
+      system_name: DEFAULT_SYSTEM_NAME,
+      system_logo_url: null,
+      group_avatar_url: null,
+      team_avatar_url: null,
+    };
+    let logo192Url: string | null = null;
+    let logoMaskableUrl: string | null = null;
+    let primaryMime = 'image/png';
+
+    if (getDbStatus().persistent) {
+      await ensureDbReady();
+      sys = await getSystemSettings();
+      const raw192 = await getAppSetting('system_logo_192_url');
+      const rawMaskable = await getAppSetting('system_logo_maskable_url');
+      logo192Url = raw192 && raw192.length > 0 ? raw192 : null;
+      logoMaskableUrl = rawMaskable && rawMaskable.length > 0 ? rawMaskable : null;
+
+      if (sys.system_logo_url) {
+        const safeKey = path.basename(sys.system_logo_url);
+        const fileRow = await dbGet<{ mime_type?: string }>(
+          "SELECT mime_type FROM stored_files WHERE file_key = ? AND scope = 'system_logo'",
+          [safeKey]
+        );
+        if (fileRow?.mime_type) {
+          primaryMime = fileRow.mime_type;
+        }
+      }
+    }
+
+    const resolvedName = sys.system_name?.trim() || DEFAULT_SYSTEM_NAME;
+    const icons = sys.system_logo_url
+      ? logo192Url && logoMaskableUrl
+        ? [
+            {
+              src: logo192Url,
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'any',
+            },
+            {
+              src: sys.system_logo_url,
+              sizes: '512x512',
+              type: primaryMime,
+              purpose: 'any',
+            },
+            {
+              src: logoMaskableUrl,
+              sizes: '512x512',
+              type: 'image/png',
+              purpose: 'maskable',
+            },
+          ]
+        : [
+            {
+              src: sys.system_logo_url,
+              sizes: '192x192 512x512',
+              type: primaryMime,
+              purpose: 'any',
+            },
+            {
+              src: sys.system_logo_url,
+              sizes: '512x512',
+              type: primaryMime,
+              purpose: 'maskable',
+            },
+          ]
+      : [
+          {
+            src: '/pwa-192x192.png',
+            sizes: '192x192',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: '/pwa-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: '/pwa-maskable-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
+          },
+        ];
+
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.send(
+      JSON.stringify(
+        {
+          id: '/',
+          name: resolvedName,
+          short_name: resolvedName,
+          description: `تطبيق إدارة المبيعات والمخزون والتنبيهات الفورية لـ ${resolvedName}.`,
+          theme_color: '#132238',
+          background_color: '#F6F5F0',
+          display: 'standalone',
+          orientation: 'any',
+          dir: 'rtl',
+          lang: 'ar',
+          start_url: '/',
+          scope: '/',
+          icons,
+        },
+        null,
+        2
+      )
+    );
+  });
+
+  app.get('/api/manifest.webmanifest', sendDynamicManifest);
+  app.get('/manifest.webmanifest', sendDynamicManifest);
+
   app.post(
     '/api/system/settings/logo',
     requireAuth,
     requireAdmin,
     (req: AuthedRequest, res: Response, next: NextFunction) => {
-      avatarUpload.single('logo')(req, res, (err: unknown) => {
+      avatarUpload.fields([
+        { name: 'logo', maxCount: 1 },
+        { name: 'logo_192', maxCount: 1 },
+        { name: 'logo_maskable', maxCount: 1 },
+      ])(req, res, (err: unknown) => {
         if (err) {
           const errCode = typeof err === 'object' && err !== null && 'code' in err ? (err as { code?: string }).code : '';
           const errMsg = err instanceof Error ? err.message : '';
@@ -2680,7 +2803,12 @@ export function createExpressApp(): express.Express {
       });
     },
     asyncHandler(async (req: AuthedRequest, res: Response) => {
-      if (!req.file) {
+      const filesMap = (req.files && !Array.isArray(req.files) ? req.files : {}) as Record<
+        string,
+        Express.Multer.File[] | undefined
+      >;
+      const mainFile = filesMap.logo?.[0] ?? req.file;
+      if (!mainFile) {
         res.status(400).json({ error: 'يرجى اختيار صورة للشعار أولاً' });
         return;
       }
@@ -2691,14 +2819,40 @@ export function createExpressApp(): express.Express {
         'image/webp': '.webp',
         'image/gif': '.gif',
       };
-      const ext = extMap[req.file.mimetype] || '.jpg';
+      const ext = extMap[mainFile.mimetype] || '.png';
       const fileKey = `${crypto.randomUUID()}${ext}`;
-      const origName = decodeOriginalFilename(req.file.originalname || `system-logo${ext}`);
-      await saveUploadedFileToDb('system_logo', fileKey, req.file.mimetype, origName, req.file.buffer);
+      const origName = decodeOriginalFilename(mainFile.originalname || `system-logo${ext}`);
+      await saveUploadedFileToDb('system_logo', fileKey, mainFile.mimetype, origName, mainFile.buffer);
+
+      let next192Url: string | null = null;
+      const file192 = filesMap.logo_192?.[0];
+      if (file192) {
+        const ext192 = extMap[file192.mimetype] || '.png';
+        const key192 = `${crypto.randomUUID()}${ext192}`;
+        await saveUploadedFileToDb('system_logo', key192, file192.mimetype, `system-logo-192${ext192}`, file192.buffer);
+        next192Url = `/api/system/logo/${key192}`;
+      }
+
+      let nextMaskableUrl: string | null = null;
+      const fileMaskable = filesMap.logo_maskable?.[0];
+      if (fileMaskable) {
+        const extMask = extMap[fileMaskable.mimetype] || '.png';
+        const keyMask = `${crypto.randomUUID()}${extMask}`;
+        await saveUploadedFileToDb(
+          'system_logo',
+          keyMask,
+          fileMaskable.mimetype,
+          `system-logo-maskable${extMask}`,
+          fileMaskable.buffer
+        );
+        nextMaskableUrl = `/api/system/logo/${keyMask}`;
+      }
 
       const syncGroups = String(req.query.sync_groups ?? req.body?.sync_groups ?? 'true') !== 'false';
       const oldUrls = [
         await getAppSetting('system_logo_url'),
+        await getAppSetting('system_logo_192_url'),
+        await getAppSetting('system_logo_maskable_url'),
         ...(syncGroups
           ? [await getAppSetting('group_avatar_url'), await getAppSetting('team_avatar_url')]
           : []),
@@ -2706,6 +2860,8 @@ export function createExpressApp(): express.Express {
 
       const nextUrl = `/api/system/logo/${fileKey}`;
       await setAppSetting('system_logo_url', nextUrl);
+      await setAppSetting('system_logo_192_url', next192Url);
+      await setAppSetting('system_logo_maskable_url', nextMaskableUrl);
       if (syncGroups) {
         await setAppSetting('group_avatar_url', nextUrl);
         await setAppSetting('team_avatar_url', nextUrl);
@@ -2725,12 +2881,16 @@ export function createExpressApp(): express.Express {
       const syncGroups = String(req.query.sync_groups ?? req.body?.sync_groups ?? 'false') === 'true';
       const oldUrls = [
         await getAppSetting('system_logo_url'),
+        await getAppSetting('system_logo_192_url'),
+        await getAppSetting('system_logo_maskable_url'),
         ...(syncGroups
           ? [await getAppSetting('group_avatar_url'), await getAppSetting('team_avatar_url')]
           : []),
       ];
 
       await setAppSetting('system_logo_url', '');
+      await setAppSetting('system_logo_192_url', null);
+      await setAppSetting('system_logo_maskable_url', null);
       if (syncGroups) {
         await setAppSetting('group_avatar_url', '');
         await setAppSetting('team_avatar_url', '');
@@ -2831,7 +2991,7 @@ export function createExpressApp(): express.Express {
         }
 
         await tx.run(
-          "DELETE FROM app_settings WHERE key IN ('system_name', 'system_logo_url', 'group_avatar_url', 'team_avatar_url')"
+          "DELETE FROM app_settings WHERE key IN ('system_name', 'system_logo_url', 'system_logo_192_url', 'system_logo_maskable_url', 'group_avatar_url', 'team_avatar_url')"
         );
         await tx.run('INSERT INTO categories (name, created_at) VALUES (?, ?) ON CONFLICT(name) DO NOTHING', ['عام', now]);
       });

@@ -38,6 +38,57 @@ const TARGET_LABELS: Record<BrandingTarget, string> = {
   team: 'تحديد وقص صورة طاقم البازار',
 };
 
+async function buildAppIconVariants(
+  mainBlob: Blob
+): Promise<{ icon192: Blob; iconMaskable: Blob }> {
+  const objectUrl = URL.createObjectURL(mainBlob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('تعذر تجهيز مقاسات أيقونة التطبيق'));
+      el.src = objectUrl;
+    });
+
+    const renderPng = (size: number, padRatio: number, bgHex?: string) =>
+      new Promise<Blob>((resolve, reject) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('تعذر تهيئة أداة تجهيز الأيقونة'));
+          return;
+        }
+        if (bgHex) {
+          ctx.fillStyle = bgHex;
+          ctx.fillRect(0, 0, size, size);
+        }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        const inset = Math.round(size * padRatio);
+        const drawSize = size - inset * 2;
+        ctx.drawImage(img, inset, inset, drawSize, drawSize);
+        canvas.toBlob(
+          (res) => {
+            if (res) resolve(res);
+            else reject(new Error('تعذر حفظ مقاس أيقونة التطبيق'));
+          },
+          'image/png',
+          0.95
+        );
+      });
+
+    const [icon192, iconMaskable] = await Promise.all([
+      renderPng(192, 0),
+      renderPng(512, 0.08, '#132238'),
+    ]);
+    return { icon192, iconMaskable };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   systemSettings,
   onSettingsUpdated,
@@ -127,6 +178,13 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
       const fd = new FormData();
       if (target === 'logo') {
         fd.append('logo', blob, `system-logo.${ext}`);
+        try {
+          const { icon192, iconMaskable } = await buildAppIconVariants(blob);
+          fd.append('logo_192', icon192, 'system-logo-192.png');
+          fd.append('logo_maskable', iconMaskable, 'system-logo-maskable.png');
+        } catch {
+          // fallback to single 512x512 upload if offscreen canvas resize is unavailable
+        }
         const updated = await apiFetch<SystemSettings>(
           `/api/system/settings/logo?sync_groups=${syncLogoWithGroups ? 'true' : 'false'}`,
           {
@@ -393,6 +451,10 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                 </>
               )}
             </div>
+
+            <p className="text-[11px] text-slate-500 bg-[#FAF8F3] border border-[#E5E1D8] rounded-lg px-3 py-2 leading-relaxed">
+              تُحدَّث بيانات التطبيق في المتصفح وملف التثبيت تلقائياً؛ وإذا كان التطبيق مثبتاً مسبقاً على شاشة الهاتف وبقي بالاسم أو الأيقونة القديمة بسبب ذاكرة الهاتف، أزِل الاختصار القديم ثم أعد تثبيته ليظهر بالاسم والشعار الجديدين فوراً.
+            </p>
           </div>
         </section>
 
@@ -646,6 +708,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
         initialFile={cropRequest?.file ?? null}
         initialUrl={cropRequest?.url ?? null}
         jpegBackground={cropRequest?.target === 'logo' ? '#FFFFFF' : '#FAF8F3'}
+        forcePng={cropRequest?.target === 'logo'}
         busy={anyBrandingBusy}
         externalError={cropError}
         extraControls={

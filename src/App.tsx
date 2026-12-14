@@ -171,11 +171,39 @@ export default function App() {
 
   useEffect(() => {
     const resolvedName = systemSettings.system_name?.trim() || 'بازار كليوباترا';
+    const resolvedLogo = systemSettings.system_logo_url ?? null;
     systemBrandingRef.current = {
       systemName: resolvedName,
-      systemLogoUrl: systemSettings.system_logo_url ?? null,
+      systemLogoUrl: resolvedLogo,
     };
     document.title = `${resolvedName} — نظام إدارة المبيعات والمخزون`;
+
+    const appleTitleMeta = document.querySelector<HTMLMetaElement>('meta[name="apple-mobile-web-app-title"]');
+    if (appleTitleMeta) {
+      appleTitleMeta.content = resolvedName;
+    }
+
+    const iconLink = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+    if (iconLink) {
+      if (resolvedLogo) {
+        iconLink.removeAttribute('type');
+        iconLink.href = resolvedLogo;
+      } else {
+        iconLink.type = 'image/svg+xml';
+        iconLink.href = '/icon.svg';
+      }
+    }
+
+    const appleIconLink = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
+    if (appleIconLink) {
+      appleIconLink.href = resolvedLogo || '/apple-touch-icon.png';
+    }
+
+    const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+    if (manifestLink) {
+      const versionKey = `${resolvedName}|${resolvedLogo || 'default'}`;
+      manifestLink.href = `/api/manifest.webmanifest?v=${encodeURIComponent(versionKey)}`;
+    }
   }, [systemSettings.system_name, systemSettings.system_logo_url]);
 
   const fetchSystemSettings = useCallback(async () => {

@@ -9,6 +9,10 @@
   },
   "rewrites": [
     {
+      "source": "/manifest.webmanifest",
+      "destination": "/api/index.ts"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/index.ts"
     },

@@ -52,6 +52,7 @@ export interface ImageCropperModalProps {
   initialFile?: File | null;
   initialUrl?: string | null;
   jpegBackground?: string;
+  forcePng?: boolean;
   busy?: boolean;
   externalError?: string | null;
   extraControls?: React.ReactNode;
@@ -66,6 +67,7 @@ export const ImageCropperModal: React.FC<ImageCropperModalProps> = ({
   initialFile = null,
   initialUrl = null,
   jpegBackground = '#FAF8F3',
+  forcePng = false,
   busy = false,
   externalError = null,
   extraControls,
@@ -336,7 +338,7 @@ export const ImageCropperModal: React.FC<ImageCropperModalProps> = ({
         throw new Error('تعذر تهيئة أداة قص الصورة');
       }
 
-      const outputMime = cropSource.mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
+      const outputMime = forcePng || cropSource.mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
       if (outputMime === 'image/jpeg') {
         ctx.fillStyle = jpegBackground;
         ctx.fillRect(0, 0, OUTPUT_SIZE, OUTPUT_SIZE);

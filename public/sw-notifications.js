@@ -11,15 +11,23 @@ async function resolveNotificationIcon(rawIcon) {
     return fallback;
   }
   try {
+    const cached = await caches.match(rawIcon);
+    if (cached && cached.ok) {
+      return rawIcon;
+    }
+  } catch {
+    // ignore cache lookup error
+  }
+  try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1200);
+    const timer = setTimeout(() => controller.abort(), 800);
     const res = await fetch(rawIcon, { signal: controller.signal, cache: 'force-cache' });
     clearTimeout(timer);
     if (res && res.ok) {
       return rawIcon;
     }
   } catch {
-    // fallback immediately to precached app icon so lockscreen delivery never stalls
+    // fallback immediately to precached app icon so background wakeup never stalls
   }
   return fallback;
 }
@@ -44,23 +52,38 @@ self.addEventListener('push', (event) => {
     Promise.all([
       self.registration.getNotifications({ tag }).catch(() => []),
       resolveNotificationIcon(payload.icon),
-    ]).then(([existing, icon]) => {
-      const alreadyShown = Array.isArray(existing) && existing.length > 0;
-      return self.registration.showNotification(title, {
-        body,
-        icon,
-        badge: '/notif-badge.png',
-        tag,
-        timestamp,
-        renotify: !alreadyShown,
-        silent: alreadyShown,
-        requireInteraction: false,
-        dir: 'rtl',
-        lang: 'ar',
-        vibrate: alreadyShown ? undefined : [250, 120, 250],
-        data: payload,
-      });
-    })
+    ])
+      .then(([existing, icon]) => {
+        const alreadyShown = Array.isArray(existing) && existing.length > 0;
+        return self.registration.showNotification(title, {
+          body,
+          icon,
+          badge: '/notif-badge.png',
+          tag,
+          timestamp,
+          renotify: !alreadyShown,
+          silent: alreadyShown,
+          requireInteraction: false,
+          dir: 'rtl',
+          lang: 'ar',
+          vibrate: alreadyShown ? undefined : [250, 120, 250],
+          data: payload,
+        });
+      })
+      .catch(() =>
+        self.registration.showNotification(title, {
+          body,
+          icon: '/pwa-192x192.png',
+          tag: `cb-fb-${Date.now()}`,
+          renotify: true,
+          silent: false,
+          requireInteraction: false,
+          dir: 'rtl',
+          lang: 'ar',
+          vibrate: [250, 120, 250],
+          data: payload,
+        })
+      )
   );
 });
 

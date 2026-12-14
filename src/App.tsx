@@ -139,6 +139,7 @@ export default function App() {
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [enablingPush, setEnablingPush] = useState(false);
   const [pushStatusMsg, setPushStatusMsg] = useState<string | null>(null);
+  const [showPhonePushGuide, setShowPhonePushGuide] = useState(false);
   const [notifConsentOpen, setNotifConsentOpen] = useState(false);
   const [userNotifChoice, setUserNotifChoiceState] = useState<'accepted' | 'declined' | null>(null);
   const [soundMode, setSoundMode] = useState<NotificationSoundMode>(() => getNotificationSoundMode());
@@ -995,6 +996,12 @@ export default function App() {
       return;
     }
     const existingChoice = getUserNotifChoice(user.id);
+    if (existingChoice === null && getNotificationPermissionState() === 'granted') {
+      setUserNotifChoice(user.id, 'accepted');
+      setUserNotifChoiceState('accepted');
+      setNotifConsentOpen(false);
+      return;
+    }
     setUserNotifChoiceState(existingChoice);
     if (existingChoice === null) {
       setNotifConsentOpen(true);
@@ -1114,7 +1121,7 @@ export default function App() {
     setEnablingPush(true);
     setPushStatusMsg(
       delaySeconds > 0
-        ? `أقفل شاشة الهاتف الآن؛ سيصلك الإشعار على شاشة القفل خلال ${delaySeconds} ثوانٍ.`
+        ? `اخرج من التطبيق أو أغلق الشاشة الآن؛ سيصلك إشعار منبثق خلال ${delaySeconds} ثوانٍ.`
         : null
     );
     try {
@@ -1593,10 +1600,12 @@ export default function App() {
                           <button
                             type="button"
                             disabled={enablingPush}
-                            onClick={() => void handleSendTestPush(5)}
+                            onClick={() => void handleSendTestPush(10)}
                             className="w-full px-2.5 py-1.5 rounded-md bg-[#132238] hover:bg-[#1C3150] text-white font-semibold cursor-pointer disabled:opacity-60"
                           >
-                            {enablingPush ? 'انتظر 5 ثوانٍ وأقفل الشاشة...' : 'تجربة على شاشة القفل (بعد 5 ثوانٍ)'}
+                            {enablingPush
+                              ? 'اخرج من التطبيق الآن (خلال 10 ثوانٍ)...'
+                              : 'اختبار إشعار منبثق بعد الخروج (10 ثوانٍ)'}
                           </button>
                         )}
                       </div>
@@ -1604,8 +1613,29 @@ export default function App() {
                     {pushStatusMsg && (
                       <div className="text-[11px] text-[#132238] font-medium leading-relaxed">{pushStatusMsg}</div>
                     )}
-                    <div className="text-[10px] text-slate-500 leading-relaxed">
-                      لظهور الإشعارات على شاشة القفل مثل باقي التطبيقات: ثبّت التطبيق من المتصفح، ومن إعدادات الهاتف (التطبيقات ← الإشعارات) فعّل «إشعارات شاشة القفل» و«الإشعارات العائمة».
+                    <div className="space-y-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowPhonePushGuide((v) => !v)}
+                        className="text-[10px] font-bold text-[#9A7222] hover:text-[#132238] underline cursor-pointer"
+                      >
+                        {showPhonePushGuide
+                          ? 'إخفاء خطوات ظهور الإشعار المنبثق وفي الخلفية ▲'
+                          : 'مهم للهاتف: طريقة تفعيل الإشعار المنبثق والعمل بعد حذف التطبيق من الخلفية ▼'}
+                      </button>
+                      {showPhonePushGuide && (
+                        <ol className="text-[10px] text-slate-600 bg-white border border-[#E5E1D8] rounded-lg p-2.5 space-y-1 list-decimal list-inside leading-relaxed">
+                          <li>
+                            من إعدادات الهاتف ← التطبيقات ← إدارة التطبيقات ← اختر المتصفح والتطبيق المثبّت، وفعّل <strong>التشغيل التلقائي</strong>.
+                          </li>
+                          <li>
+                            من نفس الصفحة ← موفّر البطارية ← اختر <strong>بلا قيود</strong> حتى لا يوقف النظام الإشعارات عند حذف التطبيق من الخلفية.
+                          </li>
+                          <li>
+                            من نفس الصفحة ← الإشعارات ← فعّل <strong>الإشعارات العائمة (المنبثقة)</strong> و<strong>إشعارات شاشة القفل</strong> والصوت والاهتزاز لتظهر أعلى الشاشة مثل باقي التطبيقات.
+                          </li>
+                        </ol>
+                      )}
                     </div>
 
                     <NotificationSoundControls

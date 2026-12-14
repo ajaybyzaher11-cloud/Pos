@@ -327,6 +327,7 @@ export async function sendTestOsNotification(
       const res = await apiFetch<{ sent: number; total: number; errors?: string[] }>('/api/push/test', {
         method: 'POST',
         body: JSON.stringify({ delaySeconds }),
+        keepalive: delaySeconds > 0,
       });
       sentViaPush = res.sent > 0;
       if (!sentViaPush) {

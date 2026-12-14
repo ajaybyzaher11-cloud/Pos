@@ -274,7 +274,7 @@ async function dispatchWebPush(
   notification: LiveNotification,
   filterFn: (meta: RealtimeClientMeta) => boolean
 ): Promise<{ sent: number; total: number; errors: string[] }> {
-  await ensureVapidKeys();
+  const vapid = await ensureVapidKeys();
   const subs = await dbAll<{
     id: number;
     user_id: number;
@@ -309,7 +309,15 @@ async function dispatchWebPush(
             keys: { p256dh: sub.p256dh, auth: sub.auth },
           },
           payloadStr,
-          { TTL: 86400, urgency: 'high' }
+          {
+            TTL: 86400,
+            urgency: 'high',
+            vapidDetails: {
+              subject: VAPID_SUBJECT,
+              publicKey: vapid.publicKey,
+              privateKey: vapid.privateKey,
+            },
+          }
         );
         sent += 1;
       } catch (err: unknown) {
@@ -3123,13 +3131,26 @@ export function createExpressApp(): express.Express {
     })
   );
 
+  app.get(
+    '/api/push/status',
+    requireAuth,
+    asyncHandler(async (req: AuthedRequest, res: Response) => {
+      const actor = req.authUser!;
+      const row = await dbGet<{ cnt: number }>(
+        'SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE user_id = ?',
+        [actor.id]
+      );
+      res.json({ subscriptionsCount: Number(row?.cnt ?? 0) });
+    })
+  );
+
   app.post(
     '/api/push/test',
     requireAuth,
     asyncHandler(async (req: AuthedRequest, res: Response) => {
       const actor = req.authUser!;
       const rawDelay = Number(req.body?.delaySeconds ?? 0);
-      const delaySec = Number.isFinite(rawDelay) ? Math.min(10, Math.max(0, Math.round(rawDelay))) : 0;
+      const delaySec = Number.isFinite(rawDelay) ? Math.min(15, Math.max(0, Math.round(rawDelay))) : 0;
       if (delaySec > 0) {
         await new Promise((resolve) => setTimeout(resolve, delaySec * 1000));
       }

@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Camera,
   Check,
+  Crop,
   Lock,
   MessageSquare,
   RotateCcw,
@@ -10,9 +11,12 @@ import {
   ShieldAlert,
   Store,
   Trash2,
+  Users,
 } from 'lucide-react';
 import { apiFetch } from '../api.ts';
-import type { SystemSettings } from '../types.ts';
+import type { ChatAvatarSettings, SystemSettings } from '../types.ts';
+import { ImageCropperModal } from './ImageCropperModal.tsx';
+import { UserAvatar } from './UserAvatar.tsx';
 
 interface SystemSettingsViewProps {
   systemSettings: SystemSettings;
@@ -20,70 +24,40 @@ interface SystemSettingsViewProps {
   onFactoryResetComplete: () => Promise<void> | void;
 }
 
-async function prepareLogoBlob(file: File): Promise<{ blob: Blob; ext: string }> {
-  const objectUrl = URL.createObjectURL(file);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('تعذر قراءة ملف الصورة المختار'));
-      el.src = objectUrl;
-    });
+type BrandingTarget = 'logo' | 'group' | 'team';
 
-    const size = 512;
-    const natW = img.naturalWidth || size;
-    const natH = img.naturalHeight || size;
-    const minSide = Math.min(natW, natH);
-    const sx = (natW - minSide) / 2;
-    const sy = (natH - minSide) / 2;
-
-    const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('تعذر تهيئة أداة تجهيز الشعار');
-    }
-
-    const outputMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-    if (outputMime === 'image/jpeg') {
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, size, size);
-    }
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
-
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (res) => {
-          if (res) resolve(res);
-          else reject(new Error('تعذر تجهيز صورة الشعار'));
-        },
-        outputMime,
-        0.92
-      );
-    });
-    return { blob, ext: outputMime === 'image/png' ? 'png' : 'jpg' };
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
+interface CropRequestState {
+  target: BrandingTarget;
+  file: File | null;
+  url: string | null;
 }
+
+const TARGET_LABELS: Record<BrandingTarget, string> = {
+  logo: 'تحديد وقص صورة التطبيق',
+  group: 'تحديد وقص صورة المجموعة العامة',
+  team: 'تحديد وقص صورة طاقم البازار',
+};
 
 export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   systemSettings,
   onSettingsUpdated,
   onFactoryResetComplete,
 }) => {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const groupInputRef = useRef<HTMLInputElement | null>(null);
+  const teamInputRef = useRef<HTMLInputElement | null>(null);
 
   const [systemName, setSystemName] = useState(systemSettings.system_name || 'بازار كليوباترا');
 
   useEffect(() => {
     setSystemName(systemSettings.system_name || 'بازار كليوباترا');
   }, [systemSettings.system_name]);
+
   const [savingName, setSavingName] = useState(false);
-  const [logoBusy, setLogoBusy] = useState(false);
+  const [busyTarget, setBusyTarget] = useState<BrandingTarget | null>(null);
+  const [syncLogoWithGroups, setSyncLogoWithGroups] = useState(true);
+  const [cropRequest, setCropRequest] = useState<CropRequestState | null>(null);
+  const [cropError, setCropError] = useState<string | null>(null);
   const [brandingMsg, setBrandingMsg] = useState<string | null>(null);
   const [brandingError, setBrandingError] = useState<string | null>(null);
 
@@ -110,7 +84,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
       });
       await onSettingsUpdated(updated);
       setSystemName(updated.system_name);
-      setBrandingMsg('تم تحديث اسم النظام بنجاح.');
+      setBrandingMsg('تم تحديث اسم التطبيق بنجاح.');
     } catch (err) {
       setBrandingError(err instanceof Error ? err.message : 'تعذر حفظ اسم النظام');
     } finally {
@@ -118,48 +92,115 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     }
   };
 
-  const handleSelectLogo = async (file: File | undefined) => {
+  const openCropperWithFile = (target: BrandingTarget, file: File | undefined) => {
     if (!file) return;
     setBrandingMsg(null);
     setBrandingError(null);
+    setCropError(null);
 
     if (!file.type.startsWith('image/')) {
       setBrandingError('يرجى اختيار ملف صورة صالح.');
       return;
     }
 
-    setLogoBusy(true);
+    setCropRequest({ target, file, url: null });
+  };
+
+  const openCropperWithExisting = (target: BrandingTarget, existingUrl: string | null) => {
+    if (!existingUrl) return;
+    setBrandingMsg(null);
+    setBrandingError(null);
+    setCropError(null);
+    setCropRequest({ target, file: null, url: existingUrl });
+  };
+
+  const handleSaveCroppedImage = async (blob: Blob, ext: 'png' | 'jpg') => {
+    if (!cropRequest) return;
+    const { target } = cropRequest;
+
+    setCropError(null);
+    setBrandingError(null);
+    setBrandingMsg(null);
+    setBusyTarget(target);
+
     try {
-      const { blob, ext } = await prepareLogoBlob(file);
       const fd = new FormData();
-      fd.append('logo', blob, `system-logo.${ext}`);
-      const updated = await apiFetch<SystemSettings>('/api/system/settings/logo', {
-        method: 'POST',
-        body: fd,
-      });
-      await onSettingsUpdated(updated);
-      setBrandingMsg('تم تحديث صورة النظام وربطها تلقائياً بصورة المحادثة الجماعية.');
+      if (target === 'logo') {
+        fd.append('logo', blob, `system-logo.${ext}`);
+        const updated = await apiFetch<SystemSettings>(
+          `/api/system/settings/logo?sync_groups=${syncLogoWithGroups ? 'true' : 'false'}`,
+          {
+            method: 'POST',
+            body: fd,
+          }
+        );
+        await onSettingsUpdated(updated);
+        setBrandingMsg(
+          syncLogoWithGroups
+            ? 'تم قص وحفظ صورة التطبيق وتحديث صور مجموعات الدردشة بها بنجاح.'
+            : 'تم قص وحفظ صورة التطبيق بنجاح.'
+        );
+      } else {
+        fd.append('avatar', blob, `${target}-avatar.${ext}`);
+        const res = await apiFetch<ChatAvatarSettings>(
+          `/api/chat/settings/avatar?kind=${encodeURIComponent(target)}`,
+          {
+            method: 'POST',
+            body: fd,
+          }
+        );
+        await onSettingsUpdated({
+          ...systemSettings,
+          group_avatar_url: res.group_avatar_url,
+          team_avatar_url: res.team_avatar_url,
+        });
+        setBrandingMsg(
+          target === 'group'
+            ? 'تم قص وحفظ صورة المجموعة العامة بنجاح.'
+            : 'تم قص وحفظ صورة طاقم البازار بنجاح.'
+        );
+      }
+      setCropRequest(null);
     } catch (err) {
-      setBrandingError(err instanceof Error ? err.message : 'تعذر رفع صورة النظام');
+      setCropError(err instanceof Error ? err.message : 'تعذر رفع الصورة');
     } finally {
-      setLogoBusy(false);
+      setBusyTarget(null);
     }
   };
 
-  const handleDeleteLogo = async () => {
+  const handleDeleteTargetImage = async (target: BrandingTarget) => {
     setBrandingMsg(null);
     setBrandingError(null);
-    setLogoBusy(true);
+    setBusyTarget(target);
     try {
-      const updated = await apiFetch<SystemSettings>('/api/system/settings/logo', {
-        method: 'DELETE',
-      });
-      await onSettingsUpdated(updated);
-      setBrandingMsg('تمت إزالة صورة النظام وصورة المحادثة الجماعية المرتبطة بها.');
+      if (target === 'logo') {
+        const updated = await apiFetch<SystemSettings>('/api/system/settings/logo?sync_groups=false', {
+          method: 'DELETE',
+        });
+        await onSettingsUpdated(updated);
+        setBrandingMsg('تمت إزالة صورة التطبيق.');
+      } else {
+        const res = await apiFetch<ChatAvatarSettings>(
+          `/api/chat/settings/avatar?kind=${encodeURIComponent(target)}`,
+          {
+            method: 'DELETE',
+          }
+        );
+        await onSettingsUpdated({
+          ...systemSettings,
+          group_avatar_url: res.group_avatar_url,
+          team_avatar_url: res.team_avatar_url,
+        });
+        setBrandingMsg(
+          target === 'group'
+            ? 'تمت إزالة صورة المجموعة العامة.'
+            : 'تمت إزالة صورة طاقم البازار.'
+        );
+      }
     } catch (err) {
-      setBrandingError(err instanceof Error ? err.message : 'تعذر إزالة صورة النظام');
+      setBrandingError(err instanceof Error ? err.message : 'تعذر إزالة الصورة');
     } finally {
-      setLogoBusy(false);
+      setBusyTarget(null);
     }
   };
 
@@ -194,13 +235,15 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     }
   };
 
+  const anyBrandingBusy = busyTarget !== null;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-[#132238]">إعدادات النظام</h1>
+          <h1 className="text-xl font-bold text-[#132238]">إعدادات التطبيق والنظام</h1>
           <p className="text-xs text-slate-600 mt-1">
-            التحكم في اسم النظام وصورته المرتبطة بالمحادثة الجماعية، وإعادة ضبط النظام بالكامل (حصرية للإدارة).
+            التحكم في اسم وشعار التطبيق وصور مجموعات الدردشة مع إمكانية القص والتحديد بدقة، وإعادة ضبط النظام (للإدارة فقط).
           </p>
         </div>
       </div>
@@ -218,12 +261,44 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
         </div>
       )}
 
+      {/* Hidden File Inputs */}
+      <input
+        ref={logoInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          openCropperWithFile('logo', e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={groupInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          openCropperWithFile('group', e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={teamInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          openCropperWithFile('team', e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* System Identity & Linked Group Chat Logo */}
+        {/* App Identity & Logo */}
         <section className="bg-white border border-[#E5E1D8] rounded-xl p-5 space-y-5">
           <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#F0EDE6]">
             <div>
-              <h2 className="text-base font-bold text-[#132238]">اسم وشعار النظام</h2>
+              <h2 className="text-base font-bold text-[#132238]">اسم وصورة التطبيق</h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 يظهر الاسم والصورة في القائمة الجانبية وشاشة الدخول والإشعارات.
               </p>
@@ -232,7 +307,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           </div>
 
           <form onSubmit={handleSaveName} className="space-y-3">
-            <label className="block text-xs font-bold text-[#132238]">اسم النظام / البازار</label>
+            <label className="block text-xs font-bold text-[#132238]">اسم التطبيق / البازار</label>
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="text"
@@ -269,159 +344,332 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                 )}
               </div>
 
-              <div className="flex-1 space-y-2 text-center sm:text-right">
-                <div className="text-sm font-bold text-[#132238]">صورة النظام والمحادثة الجماعية</div>
-                <p className="text-xs text-slate-600 leading-relaxed flex items-start gap-1.5 justify-center sm:justify-start">
-                  <MessageSquare className="w-3.5 h-3.5 text-[#C89B3C] shrink-0 mt-0.5" />
-                  <span>
-                    هذه الصورة مرتبطة تلقائياً بصورة المحادثة الجماعية لطاقم البازار، ومقفلة للصلاحيات بحيث لا يمكن لأي
-                    بائع أو مستخدم آخر تغييرها.
-                  </span>
+              <div className="flex-1 space-y-1.5 text-center sm:text-right">
+                <div className="text-sm font-bold text-[#132238]">صورة / شعار التطبيق</div>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  ارفع صورة للتطبيق مع إمكانية القص والتكبير والتدوير لتحديد الجزء المطلوب بوضوح.
                 </p>
               </div>
             </div>
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={(e) => {
-                void handleSelectLogo(e.target.files?.[0]);
-                e.target.value = '';
-              }}
-            />
-
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                disabled={logoBusy}
-                onClick={() => fileInputRef.current?.click()}
-                className="flex-1 min-w-[11rem] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#C89B3C] hover:bg-[#b88d32] text-[#132238] text-xs font-bold disabled:opacity-50 cursor-pointer"
+                disabled={anyBrandingBusy}
+                onClick={() => logoInputRef.current?.click()}
+                className="flex-1 min-w-[10rem] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#C89B3C] hover:bg-[#b88d32] text-[#132238] text-xs font-bold disabled:opacity-50 cursor-pointer"
               >
                 <Camera className="w-4 h-4" />
-                <span>{logoBusy ? 'جاري الحفظ...' : systemSettings.system_logo_url ? 'تغيير صورة النظام' : 'اختيار صورة للنظام'}</span>
+                <span>
+                  {busyTarget === 'logo'
+                    ? 'جاري الحفظ...'
+                    : systemSettings.system_logo_url
+                      ? 'رفع وقص صورة جديدة'
+                      : 'اختيار وقص صورة للتطبيق'}
+                </span>
               </button>
 
               {systemSettings.system_logo_url && (
-                <button
-                  type="button"
-                  disabled={logoBusy}
-                  onClick={() => void handleDeleteLogo()}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold disabled:opacity-50 cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  <span>إزالة الصورة</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={anyBrandingBusy}
+                    onClick={() => openCropperWithExisting('logo', systemSettings.system_logo_url)}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-[#D8D3C8] bg-[#FAF8F3] hover:bg-[#F3EFE6] text-[#132238] text-xs font-bold disabled:opacity-50 cursor-pointer"
+                  >
+                    <Crop className="w-4 h-4 text-[#C89B3C]" />
+                    <span>تعديل القص</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={anyBrandingBusy}
+                    onClick={() => void handleDeleteTargetImage('logo')}
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold disabled:opacity-50 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>إزالة</span>
+                  </button>
+                </>
               )}
             </div>
           </div>
         </section>
 
-        {/* Full System Factory Reset (Admin Only) */}
-        <section className="bg-white border border-red-200 rounded-xl p-5 space-y-5">
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-red-100">
+        {/* Chat Groups Avatars (Admin Only) */}
+        <section className="bg-white border border-[#E5E1D8] rounded-xl p-5 space-y-5">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#F0EDE6]">
             <div>
-              <h2 className="text-base font-bold text-red-800">تصفير وإعادة ضبط النظام بالكامل</h2>
-              <p className="text-xs text-slate-600 mt-0.5">
-                إعادة النظام كأنه جديد تماماً من الصفر لاستقبال أول تسجيل مدير للنظام.
+              <h2 className="text-base font-bold text-[#132238]">صور مجموعات الدردشة</h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                تحكم الإدارة في صور المجموعات الجماعية مع أداة القص والتحديد (مقفلة لغير الإدارة).
               </p>
             </div>
-            <ShieldAlert className="w-5 h-5 text-red-600 shrink-0" />
+            <MessageSquare className="w-5 h-5 text-[#C89B3C] shrink-0" />
           </div>
 
-          <div className="bg-red-50/70 border border-red-200 rounded-lg p-3.5 text-xs text-red-900 space-y-2 leading-relaxed">
-            <div className="font-bold flex items-center gap-1.5">
-              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
-              <span>تنبيه هام قبل المتابعة:</span>
-            </div>
-            <ul className="list-disc list-inside space-y-1 text-red-800">
-              <li>سيتم مسح جميع الحسابات والمستخدمين (بما فيها حسابك الحالي).</li>
-              <li>سيتم مسح جميع الأصناف والمخزون والفواتير والمرتجعات والهالك والجرد والموردين.</li>
-              <li>سيتم مسح جميع الملاحظات والمحادثات والمصروفات وصورة واسم النظام المخصصين.</li>
-              <li>سيتم تحويلك مباشرة إلى شاشة البداية لإنشاء حساب مدير جديد من الصفر.</li>
-            </ul>
-          </div>
-
-          {!showResetConfirm ? (
-            <button
-              type="button"
-              onClick={() => {
-                setResetError(null);
-                setResetPassword('');
-                setResetAck(false);
-                setShowResetConfirm(true);
-              }}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
-            >
-              <RotateCcw className="w-4 h-4" />
-              <span>تصفير النظام بالكامل</span>
-            </button>
-          ) : (
-            <form onSubmit={handleExecuteFactoryReset} className="bg-[#FAF8F3] border border-red-300 rounded-xl p-4 space-y-4">
-              <div className="text-xs font-bold text-red-800">تأكيد نهائي لإعادة ضبط قاعدة البيانات بالكامل</div>
-
-              {resetError && (
-                <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-lg text-xs">
-                  {resetError}
-                </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-semibold text-[#132238] mb-1.5">
-                  أدخل كلمة مرور حسابك الحالية للتأكيد
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="password"
-                    required
-                    value={resetPassword}
-                    onChange={(e) => setResetPassword(e.target.value)}
-                    placeholder="كلمة المرور الحالية"
-                    dir="ltr"
-                    className="w-full pr-10 pl-3 py-2 bg-white border border-[#D8D3C8] rounded-lg text-sm text-right focus:outline-none focus:border-red-600"
-                  />
+          <div className="space-y-4">
+            {/* General Group Chat */}
+            <div className="border border-[#E5E1D8] bg-[#FAF8F3]/60 rounded-xl p-4 space-y-3">
+              <div className="flex items-center gap-3.5">
+                <UserAvatar
+                  name="المجموعة العامة"
+                  avatarUrl={systemSettings.group_avatar_url}
+                  isGroup
+                  size="lg"
+                />
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-bold text-[#132238]">المجموعة العامة</div>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    تظهر في المحادثة الجماعية العامة لجميع أعضاء البازار.
+                  </p>
                 </div>
               </div>
 
-              <label className="flex items-start gap-2 text-xs text-[#132238] cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={resetAck}
-                  onChange={(e) => setResetAck(e.target.checked)}
-                  className="mt-0.5 accent-red-600 cursor-pointer"
-                />
-                <span>أؤكد رغبتي في مسح جميع البيانات والحسابات وإعادة تشغيل النظام من الصفر نهائياً.</span>
-              </label>
-
-              <div className="flex flex-col sm:flex-row gap-2">
-                <button
-                  type="submit"
-                  disabled={resetBusy}
-                  className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
-                >
-                  <RotateCcw className={`w-4 h-4 ${resetBusy ? 'animate-spin' : ''}`} />
-                  <span>{resetBusy ? 'جاري التصفير...' : 'تأكيد تصفير النظام الآن'}</span>
-                </button>
+              <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  disabled={resetBusy}
-                  onClick={() => {
-                    setShowResetConfirm(false);
-                    setResetPassword('');
-                    setResetAck(false);
-                    setResetError(null);
-                  }}
-                  className="px-4 py-2.5 rounded-lg border border-[#D8D3C8] bg-white hover:bg-slate-50 text-[#132238] text-xs font-bold disabled:opacity-50 cursor-pointer"
+                  disabled={anyBrandingBusy}
+                  onClick={() => groupInputRef.current?.click()}
+                  className="flex-1 min-w-[9rem] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#132238] hover:bg-[#1C3150] text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
                 >
-                  إلغاء
+                  <Camera className="w-3.5 h-3.5 text-[#E5BD67]" />
+                  <span>
+                    {busyTarget === 'group'
+                      ? 'جاري الحفظ...'
+                      : systemSettings.group_avatar_url
+                        ? 'تغيير وقص الصورة'
+                        : 'اختيار وقص صورة'}
+                  </span>
                 </button>
+
+                {systemSettings.group_avatar_url && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={anyBrandingBusy}
+                      onClick={() => openCropperWithExisting('group', systemSettings.group_avatar_url)}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D3C8] bg-white hover:bg-slate-50 text-[#132238] text-xs font-bold disabled:opacity-50 cursor-pointer"
+                    >
+                      <Crop className="w-3.5 h-3.5 text-[#C89B3C]" />
+                      <span>قص الحالية</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={anyBrandingBusy}
+                      onClick={() => void handleDeleteTargetImage('group')}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold disabled:opacity-50 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>إزالة</span>
+                    </button>
+                  </>
+                )}
               </div>
-            </form>
-          )}
+            </div>
+
+            {/* Bazaar Staff Group */}
+            <div className="border border-[#E5E1D8] bg-[#FAF8F3]/60 rounded-xl p-4 space-y-3">
+              <div className="flex items-center gap-3.5">
+                <UserAvatar
+                  name="طاقم البازار"
+                  avatarUrl={systemSettings.team_avatar_url}
+                  isGroup
+                  size="lg"
+                />
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-bold text-[#132238] flex items-center gap-1.5">
+                    <span>طاقم البازار</span>
+                    <Users className="w-3.5 h-3.5 text-[#C89B3C]" />
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    تظهر في رأس قائمة طاقم البازار وسجل المحادثات.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={anyBrandingBusy}
+                  onClick={() => teamInputRef.current?.click()}
+                  className="flex-1 min-w-[9rem] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#132238] hover:bg-[#1C3150] text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5 text-[#E5BD67]" />
+                  <span>
+                    {busyTarget === 'team'
+                      ? 'جاري الحفظ...'
+                      : systemSettings.team_avatar_url
+                        ? 'تغيير وقص الصورة'
+                        : 'اختيار وقص صورة'}
+                  </span>
+                </button>
+
+                {systemSettings.team_avatar_url && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={anyBrandingBusy}
+                      onClick={() => openCropperWithExisting('team', systemSettings.team_avatar_url)}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D3C8] bg-white hover:bg-slate-50 text-[#132238] text-xs font-bold disabled:opacity-50 cursor-pointer"
+                    >
+                      <Crop className="w-3.5 h-3.5 text-[#C89B3C]" />
+                      <span>قص الحالية</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={anyBrandingBusy}
+                      onClick={() => void handleDeleteTargetImage('team')}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold disabled:opacity-50 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>إزالة</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
         </section>
       </div>
+
+      {/* Full System Factory Reset (Admin Only) */}
+      <section className="bg-white border border-red-200 rounded-xl p-5 space-y-5">
+        <div className="flex items-center justify-between gap-2 pb-3 border-b border-red-100">
+          <div>
+            <h2 className="text-base font-bold text-red-800">تصفير وإعادة ضبط النظام بالكامل</h2>
+            <p className="text-xs text-slate-600 mt-0.5">
+              إعادة النظام كأنه جديد تماماً من الصفر لاستقبال أول تسجيل مدير للنظام.
+            </p>
+          </div>
+          <ShieldAlert className="w-5 h-5 text-red-600 shrink-0" />
+        </div>
+
+        <div className="bg-red-50/70 border border-red-200 rounded-lg p-3.5 text-xs text-red-900 space-y-2 leading-relaxed">
+          <div className="font-bold flex items-center gap-1.5">
+            <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+            <span>تنبيه هام قبل المتابعة:</span>
+          </div>
+          <ul className="list-disc list-inside space-y-1 text-red-800">
+            <li>سيتم مسح جميع الحسابات والمستخدمين (بما فيها حسابك الحالي).</li>
+            <li>سيتم مسح جميع الأصناف والمخزون والفواتير والمرتجعات والهالك والجرد والموردين.</li>
+            <li>سيتم مسح جميع الملاحظات والمحادثات والمصروفات وصورة واسم النظام المخصصين.</li>
+            <li>سيتم تحويلك مباشرة إلى شاشة البداية لإنشاء حساب مدير جديد من الصفر.</li>
+          </ul>
+        </div>
+
+        {!showResetConfirm ? (
+          <button
+            type="button"
+            onClick={() => {
+              setResetError(null);
+              setResetPassword('');
+              setResetAck(false);
+              setShowResetConfirm(true);
+            }}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>تصفير النظام بالكامل</span>
+          </button>
+        ) : (
+          <form onSubmit={handleExecuteFactoryReset} className="bg-[#FAF8F3] border border-red-300 rounded-xl p-4 space-y-4">
+            <div className="text-xs font-bold text-red-800">تأكيد نهائي لإعادة ضبط قاعدة البيانات بالكامل</div>
+
+            {resetError && (
+              <div className="bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-lg text-xs">
+                {resetError}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-[#132238] mb-1.5">
+                أدخل كلمة مرور حسابك الحالية للتأكيد
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  required
+                  value={resetPassword}
+                  onChange={(e) => setResetPassword(e.target.value)}
+                  placeholder="كلمة المرور الحالية"
+                  dir="ltr"
+                  className="w-full pr-10 pl-3 py-2 bg-white border border-[#D8D3C8] rounded-lg text-sm text-right focus:outline-none focus:border-red-600"
+                />
+              </div>
+            </div>
+
+            <label className="flex items-start gap-2 text-xs text-[#132238] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={resetAck}
+                onChange={(e) => setResetAck(e.target.checked)}
+                className="mt-0.5 accent-red-600 cursor-pointer"
+              />
+              <span>أؤكد رغبتي في مسح جميع البيانات والحسابات وإعادة تشغيل النظام من الصفر نهائياً.</span>
+            </label>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <button
+                type="submit"
+                disabled={resetBusy}
+                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+              >
+                <RotateCcw className={`w-4 h-4 ${resetBusy ? 'animate-spin' : ''}`} />
+                <span>{resetBusy ? 'جاري التصفير...' : 'تأكيد تصفير النظام الآن'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={resetBusy}
+                onClick={() => {
+                  setShowResetConfirm(false);
+                  setResetPassword('');
+                  setResetAck(false);
+                  setResetError(null);
+                }}
+                className="px-4 py-2.5 rounded-lg border border-[#D8D3C8] bg-white hover:bg-slate-50 text-[#132238] text-xs font-bold disabled:opacity-50 cursor-pointer"
+              >
+                إلغاء
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
+
+      <ImageCropperModal
+        open={Boolean(cropRequest)}
+        title={cropRequest ? TARGET_LABELS[cropRequest.target] : ''}
+        shape={cropRequest?.target === 'logo' ? 'rounded' : 'circle'}
+        initialFile={cropRequest?.file ?? null}
+        initialUrl={cropRequest?.url ?? null}
+        jpegBackground={cropRequest?.target === 'logo' ? '#FFFFFF' : '#FAF8F3'}
+        busy={anyBrandingBusy}
+        externalError={cropError}
+        extraControls={
+          cropRequest?.target === 'logo' ? (
+            <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-[#FAF8F3] border border-[#E5E1D8] text-xs text-[#132238] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={syncLogoWithGroups}
+                disabled={anyBrandingBusy}
+                onChange={(e) => setSyncLogoWithGroups(e.target.checked)}
+                className="accent-[#132238] cursor-pointer"
+              />
+              <span className="font-semibold">تطبيق نفس الصورة تلقائياً على مجموعات الدردشة أيضاً</span>
+            </label>
+          ) : undefined
+        }
+        onClose={() => {
+          if (!anyBrandingBusy) {
+            setCropRequest(null);
+            setCropError(null);
+          }
+        }}
+        onSaveCropped={handleSaveCroppedImage}
+      />
     </div>
   );
 };

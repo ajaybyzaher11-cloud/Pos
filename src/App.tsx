@@ -1937,7 +1937,6 @@ export default function App() {
           setChatSettings(nextSettings);
           setSystemSettings((prev) => ({
             ...prev,
-            system_logo_url: nextSettings.group_avatar_url ?? nextSettings.team_avatar_url ?? null,
             group_avatar_url: nextSettings.group_avatar_url ?? null,
             team_avatar_url: nextSettings.team_avatar_url ?? null,
           }));

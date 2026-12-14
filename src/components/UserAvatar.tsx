@@ -525,23 +525,23 @@ export const AvatarSettingsModal: React.FC<AvatarSettingsModalProps> = ({
   const targetMeta =
     activeTarget === 'group'
       ? {
-          title: 'صورة المجموعة العامة والنظام',
-          cropTitle: 'تحديد وقص صورة المجموعة والنظام',
+          title: 'صورة المجموعة العامة',
+          cropTitle: 'تحديد وقص صورة المجموعة العامة',
           name: 'المجموعة العامة',
-          subtitle: 'مربوطة بصورة النظام وتظهر لجميع أعضاء البازار (للإدارة فقط)',
+          subtitle: 'تظهر في المحادثة الجماعية العامة لجميع أعضاء البازار (للإدارة فقط)',
           avatarUrl: chatSettings?.group_avatar_url ?? null,
           isGroup: true,
-          selectLabel: chatSettings?.group_avatar_url ? 'تغيير صورة المجموعة والنظام' : 'اختيار صورة للمجموعة والنظام',
+          selectLabel: chatSettings?.group_avatar_url ? 'تغيير وقص صورة المجموعة' : 'اختيار وقص صورة للمجموعة',
         }
       : activeTarget === 'team'
         ? {
-            title: 'صورة طاقم البازار والنظام',
-            cropTitle: 'تحديد وقص صورة طاقم البازار والنظام',
+            title: 'صورة طاقم البازار',
+            cropTitle: 'تحديد وقص صورة طاقم البازار',
             name: 'طاقم البازار',
-            subtitle: 'مربوطة بصورة النظام وتظهر في رأس قائمة طاقم البازار (للإدارة فقط)',
+            subtitle: 'تظهر في رأس قائمة طاقم البازار وسجل المحادثات (للإدارة فقط)',
             avatarUrl: chatSettings?.team_avatar_url ?? null,
             isGroup: true,
-            selectLabel: chatSettings?.team_avatar_url ? 'تغيير صورة الطاقم والنظام' : 'اختيار صورة للطاقم والنظام',
+            selectLabel: chatSettings?.team_avatar_url ? 'تغيير وقص صورة الطاقم' : 'اختيار وقص صورة للطاقم',
           }
         : {
             title: 'صورة الحساب الشخصي',

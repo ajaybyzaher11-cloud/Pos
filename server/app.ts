@@ -235,7 +235,7 @@ async function getAppSetting(key: string): Promise<string | null> {
 }
 
 async function setAppSetting(key: string, value: string | null): Promise<void> {
-  if (!value) {
+  if (value === null) {
     await dbRun('DELETE FROM app_settings WHERE key = ?', [key]);
     return;
   }
@@ -250,16 +250,37 @@ async function setAppSetting(key: string, value: string | null): Promise<void> {
 
 async function getSystemSettings(): Promise<SystemSettings> {
   const rawName = (await getAppSetting('system_name'))?.trim() || '';
-  const systemLogo = await getAppSetting('system_logo_url');
-  const groupAvatar = (await getAppSetting('group_avatar_url')) ?? systemLogo ?? null;
-  const teamAvatar = (await getAppSetting('team_avatar_url')) ?? systemLogo ?? null;
-  const resolvedLogo = systemLogo ?? groupAvatar ?? null;
+  const rawSystemLogo = await getAppSetting('system_logo_url');
+  const rawGroupAvatar = await getAppSetting('group_avatar_url');
+  const rawTeamAvatar = await getAppSetting('team_avatar_url');
+
+  const systemLogo = rawSystemLogo && rawSystemLogo.length > 0 ? rawSystemLogo : null;
+  const groupAvatar =
+    rawGroupAvatar === null ? systemLogo : rawGroupAvatar.length > 0 ? rawGroupAvatar : null;
+  const teamAvatar =
+    rawTeamAvatar === null ? systemLogo : rawTeamAvatar.length > 0 ? rawTeamAvatar : null;
+
   return {
     system_name: rawName || DEFAULT_SYSTEM_NAME,
-    system_logo_url: resolvedLogo,
-    group_avatar_url: groupAvatar ?? resolvedLogo,
-    team_avatar_url: teamAvatar ?? resolvedLogo,
+    system_logo_url: systemLogo,
+    group_avatar_url: groupAvatar,
+    team_avatar_url: teamAvatar,
   };
+}
+
+async function cleanupUnreferencedBrandingUrls(candidateUrls: Array<string | null | undefined>): Promise<void> {
+  const active = new Set(
+    [
+      await getAppSetting('system_logo_url'),
+      await getAppSetting('group_avatar_url'),
+      await getAppSetting('team_avatar_url'),
+    ].filter((u): u is string => Boolean(u && u.length > 0))
+  );
+  for (const url of new Set(candidateUrls)) {
+    if (url && url.length > 0 && !active.has(url)) {
+      await removeAvatarFile(url);
+    }
+  }
 }
 
 async function getChatAvatarSettings(): Promise<{ group_avatar_url: string | null; team_avatar_url: string | null }> {
@@ -2541,23 +2562,11 @@ export function createExpressApp(): express.Express {
       const origName = decodeOriginalFilename(req.file.originalname || `system-logo${ext}`);
       await saveUploadedFileToDb('system_logo', fileKey, req.file.mimetype, origName, req.file.buffer);
 
-      const oldUrls = new Set(
-        [
-          await getAppSetting('system_logo_url'),
-          await getAppSetting('group_avatar_url'),
-          await getAppSetting('team_avatar_url'),
-        ].filter((u): u is string => Boolean(u))
-      );
-
+      const settingKey = rawKind === 'group' ? 'group_avatar_url' : 'team_avatar_url';
+      const oldUrl = await getAppSetting(settingKey);
       const nextUrl = `/api/system/logo/${fileKey}`;
-      await setAppSetting('system_logo_url', nextUrl);
-      await setAppSetting('group_avatar_url', nextUrl);
-      await setAppSetting('team_avatar_url', nextUrl);
-      for (const oldUrl of oldUrls) {
-        if (oldUrl !== nextUrl) {
-          await removeAvatarFile(oldUrl);
-        }
-      }
+      await setAppSetting(settingKey, nextUrl);
+      await cleanupUnreferencedBrandingUrls([oldUrl]);
 
       broadcastSync(['system_settings', 'chat_settings', 'chat']);
       res.json(await getChatAvatarSettings());
@@ -2575,20 +2584,11 @@ export function createExpressApp(): express.Express {
         return;
       }
 
-      const oldUrls = new Set(
-        [
-          await getAppSetting('system_logo_url'),
-          await getAppSetting('group_avatar_url'),
-          await getAppSetting('team_avatar_url'),
-        ].filter((u): u is string => Boolean(u))
-      );
-
-      for (const oldUrl of oldUrls) {
-        await removeAvatarFile(oldUrl);
-      }
-      await setAppSetting('system_logo_url', null);
-      await setAppSetting('group_avatar_url', null);
-      await setAppSetting('team_avatar_url', null);
+      const settingKey = rawKind === 'group' ? 'group_avatar_url' : 'team_avatar_url';
+      const oldUrl = await getAppSetting(settingKey);
+      // Store empty string to mark this group avatar as explicitly cleared rather than falling back to system logo
+      await setAppSetting(settingKey, '');
+      await cleanupUnreferencedBrandingUrls([oldUrl]);
 
       broadcastSync(['system_settings', 'chat_settings', 'chat']);
       res.json(await getChatAvatarSettings());
@@ -2696,23 +2696,21 @@ export function createExpressApp(): express.Express {
       const origName = decodeOriginalFilename(req.file.originalname || `system-logo${ext}`);
       await saveUploadedFileToDb('system_logo', fileKey, req.file.mimetype, origName, req.file.buffer);
 
-      const oldUrls = new Set(
-        [
-          await getAppSetting('system_logo_url'),
-          await getAppSetting('group_avatar_url'),
-          await getAppSetting('team_avatar_url'),
-        ].filter((u): u is string => Boolean(u))
-      );
+      const syncGroups = String(req.query.sync_groups ?? req.body?.sync_groups ?? 'true') !== 'false';
+      const oldUrls = [
+        await getAppSetting('system_logo_url'),
+        ...(syncGroups
+          ? [await getAppSetting('group_avatar_url'), await getAppSetting('team_avatar_url')]
+          : []),
+      ];
 
       const nextUrl = `/api/system/logo/${fileKey}`;
       await setAppSetting('system_logo_url', nextUrl);
-      await setAppSetting('group_avatar_url', nextUrl);
-      await setAppSetting('team_avatar_url', nextUrl);
-      for (const oldUrl of oldUrls) {
-        if (oldUrl !== nextUrl) {
-          await removeAvatarFile(oldUrl);
-        }
+      if (syncGroups) {
+        await setAppSetting('group_avatar_url', nextUrl);
+        await setAppSetting('team_avatar_url', nextUrl);
       }
+      await cleanupUnreferencedBrandingUrls(oldUrls);
 
       broadcastSync(['system_settings', 'chat_settings', 'chat']);
       res.json(await getSystemSettings());
@@ -2723,20 +2721,21 @@ export function createExpressApp(): express.Express {
     '/api/system/settings/logo',
     requireAuth,
     requireAdmin,
-    asyncHandler(async (_req: AuthedRequest, res: Response) => {
-      const oldUrls = new Set(
-        [
-          await getAppSetting('system_logo_url'),
-          await getAppSetting('group_avatar_url'),
-          await getAppSetting('team_avatar_url'),
-        ].filter((u): u is string => Boolean(u))
-      );
-      for (const oldUrl of oldUrls) {
-        await removeAvatarFile(oldUrl);
+    asyncHandler(async (req: AuthedRequest, res: Response) => {
+      const syncGroups = String(req.query.sync_groups ?? req.body?.sync_groups ?? 'false') === 'true';
+      const oldUrls = [
+        await getAppSetting('system_logo_url'),
+        ...(syncGroups
+          ? [await getAppSetting('group_avatar_url'), await getAppSetting('team_avatar_url')]
+          : []),
+      ];
+
+      await setAppSetting('system_logo_url', '');
+      if (syncGroups) {
+        await setAppSetting('group_avatar_url', '');
+        await setAppSetting('team_avatar_url', '');
       }
-      await setAppSetting('system_logo_url', null);
-      await setAppSetting('group_avatar_url', null);
-      await setAppSetting('team_avatar_url', null);
+      await cleanupUnreferencedBrandingUrls(oldUrls);
 
       broadcastSync(['system_settings', 'chat_settings', 'chat']);
       res.json(await getSystemSettings());

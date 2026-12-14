@@ -106,6 +106,8 @@ const asyncHandler =
 
 let vapidInitPromise: Promise<{ publicKey: string; privateKey: string }> | null = null;
 
+const VAPID_SUBJECT = process.env.VAPID_SUBJECT?.trim() || 'mailto:ajaybyzaher11@gmail.com';
+
 async function ensureVapidKeys(): Promise<{ publicKey: string; privateKey: string }> {
   if (!vapidInitPromise) {
     vapidInitPromise = (async () => {
@@ -117,7 +119,7 @@ async function ensureVapidKeys(): Promise<{ publicKey: string; privateKey: strin
         "SELECT value FROM app_settings WHERE key = 'vapid_private_key'"
       );
       if (pubRow?.value && privRow?.value) {
-        webpush.setVapidDetails('mailto:admin@cleopatra-bazaar.local', pubRow.value, privRow.value);
+        webpush.setVapidDetails(VAPID_SUBJECT, pubRow.value, privRow.value);
         return { publicKey: pubRow.value, privateKey: privRow.value };
       }
       const generated = webpush.generateVAPIDKeys();
@@ -140,7 +142,7 @@ async function ensureVapidKeys(): Promise<{ publicKey: string; privateKey: strin
         publicKey: finalPub?.value || generated.publicKey,
         privateKey: finalPriv?.value || generated.privateKey,
       };
-      webpush.setVapidDetails('mailto:admin@cleopatra-bazaar.local', resolved.publicKey, resolved.privateKey);
+      webpush.setVapidDetails(VAPID_SUBJECT, resolved.publicKey, resolved.privateKey);
       return resolved;
     })().catch((err) => {
       vapidInitPromise = null;
@@ -271,7 +273,7 @@ async function getChatAvatarSettings(): Promise<{ group_avatar_url: string | nul
 async function dispatchWebPush(
   notification: LiveNotification,
   filterFn: (meta: RealtimeClientMeta) => boolean
-): Promise<{ sent: number; total: number }> {
+): Promise<{ sent: number; total: number; errors: string[] }> {
   await ensureVapidKeys();
   const subs = await dbAll<{
     id: number;
@@ -288,7 +290,7 @@ async function dispatchWebPush(
   );
 
   const matching = subs.filter((s) => filterFn({ userId: s.user_id, role: s.role }));
-  if (matching.length === 0) return { sent: 0, total: 0 };
+  if (matching.length === 0) return { sent: 0, total: 0, errors: [] };
 
   const systemLogo = await getAppSetting('system_logo_url');
   const payloadStr = JSON.stringify({
@@ -296,6 +298,7 @@ async function dispatchWebPush(
     icon: systemLogo || '/pwa-192x192.png',
   });
   let sent = 0;
+  const errors: string[] = [];
 
   await Promise.allSettled(
     matching.map(async (sub) => {
@@ -306,7 +309,7 @@ async function dispatchWebPush(
             keys: { p256dh: sub.p256dh, auth: sub.auth },
           },
           payloadStr,
-          { TTL: 86400 }
+          { TTL: 86400, urgency: 'high' }
         );
         sent += 1;
       } catch (err: unknown) {
@@ -314,14 +317,21 @@ async function dispatchWebPush(
           typeof err === 'object' && err !== null && 'statusCode' in err
             ? Number((err as { statusCode?: number }).statusCode)
             : 0;
-        if (statusCode === 404 || statusCode === 410) {
+        const bodyMsg =
+          typeof err === 'object' && err !== null && 'body' in err
+            ? String((err as { body?: string }).body || '').slice(0, 120)
+            : err instanceof Error
+              ? err.message
+              : 'push_error';
+        errors.push(`${statusCode || 'ERR'}: ${bodyMsg}`);
+        if (statusCode === 403 || statusCode === 404 || statusCode === 410) {
           await dbRun('DELETE FROM push_subscriptions WHERE id = ?', [sub.id]);
         }
       }
     })
   );
 
-  return { sent, total: matching.length };
+  return { sent, total: matching.length, errors };
 }
 
 async function sendNotification(
@@ -330,8 +340,8 @@ async function sendNotification(
 ): Promise<void> {
   realtimeHooks.sendWsNotification?.(notification, filterFn);
   await Promise.race([
-    dispatchWebPush(notification, filterFn).catch(() => ({ sent: 0, total: 0 })),
-    new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+    dispatchWebPush(notification, filterFn).catch(() => ({ sent: 0, total: 0, errors: [] })),
+    new Promise<void>((resolve) => setTimeout(resolve, 5000)),
   ]);
 }
 

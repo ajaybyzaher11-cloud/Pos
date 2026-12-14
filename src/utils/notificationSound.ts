@@ -58,8 +58,17 @@ export function subscribeCustomAudioPlaying(cb: (playing: boolean) => void): () 
   };
 }
 
+const SOUND_MIGRATED_KEY = 'cb_notif_sound_v2_migrated';
+
 export function getNotificationSoundMode(): NotificationSoundMode {
   try {
+    if (!localStorage.getItem(SOUND_MIGRATED_KEY)) {
+      const current = localStorage.getItem(SOUND_MODE_KEY);
+      if (current === 'builtin') {
+        localStorage.setItem(SOUND_MODE_KEY, 'device');
+      }
+      localStorage.setItem(SOUND_MIGRATED_KEY, '1');
+    }
     const raw = localStorage.getItem(SOUND_MODE_KEY);
     if (raw === 'device' || raw === 'custom' || raw === 'builtin' || raw === 'muted') {
       return raw;

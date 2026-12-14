@@ -28,18 +28,39 @@ export function getNotificationPermissionState(): NotificationPermission | 'unsu
   return Notification.permission;
 }
 
+function keysEqual(a: ArrayBuffer | null | undefined, b: Uint8Array): boolean {
+  if (!a) return false;
+  const view = new Uint8Array(a);
+  if (view.length !== b.length) return false;
+  for (let i = 0; i < view.length; i += 1) {
+    if (view[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 async function getReadyRegistration(): Promise<ServiceWorkerRegistration | null> {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
     return null;
   }
   try {
-    const existing = await navigator.serviceWorker.getRegistration();
+    let existing =
+      (await navigator.serviceWorker.getRegistration('/')) ?? (await navigator.serviceWorker.getRegistration());
+    if (!existing) {
+      try {
+        existing = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+      } catch {
+        // ignore if /sw.js is unavailable in dev/sandbox
+      }
+    }
+    if (existing?.waiting) {
+      existing.waiting.postMessage({ type: 'SKIP_WAITING' });
+    }
     if (existing?.active) {
       return existing;
     }
     const readyWithTimeout = await Promise.race<ServiceWorkerRegistration | null>([
       navigator.serviceWorker.ready,
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
     ]);
     return readyWithTimeout ?? existing ?? null;
   } catch {
@@ -80,20 +101,30 @@ export async function syncPushSubscription(): Promise<{
       return {
         subscribed: false,
         permission,
-        reason: 'المتصفح يعمل بإشعارات محلية داخل التطبيق بدون خدمة الدفع في الخلفية.',
+        reason: 'المتصفح الحالي لا يدعم خدمة إشعارات الخلفية؛ ثبت التطبيق على الشاشة الرئيسية أو افتحه في كروم.',
       };
     }
 
     const { publicKey } = await apiFetch<{ publicKey: string }>('/api/push/vapid-public-key');
     if (!publicKey) {
-      return { subscribed: false, permission, reason: 'مفتاح الإشعارات غير متوفر' };
+      return { subscribed: false, permission, reason: 'مفتاح الإشعارات غير متوفر على الخادم.' };
     }
 
+    const expectedAppKey = urlBase64ToUint8Array(publicKey);
     let subscription = await reg.pushManager.getSubscription();
+    if (subscription && !keysEqual(subscription.options?.applicationServerKey, expectedAppKey)) {
+      try {
+        await subscription.unsubscribe();
+      } catch {
+        // ignore unsubscribe error
+      }
+      subscription = null;
+    }
+
     if (!subscription) {
       subscription = await reg.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(publicKey),
+        applicationServerKey: expectedAppKey,
       });
     }
 
@@ -112,12 +143,15 @@ export async function syncPushSubscription(): Promise<{
       });
       return { subscribed: true, permission };
     }
-    return { subscribed: false, permission, reason: 'تعذر قراءة بيانات اشتراك الجهاز' };
-  } catch {
+    return { subscribed: false, permission, reason: 'تعذر قراءة بيانات اشتراك إشعارات هذا الجهاز.' };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
     return {
       subscribed: false,
       permission,
-      reason: 'تم تفعيل الإشعارات والصوت داخل التطبيق أثناء التشغيل.',
+      reason: msg
+        ? `تعذر ربط إشعارات خارج المتصفح (${msg}).`
+        : 'تعذر ربط إشعارات خارج المتصفح على هذا المتصفح حالياً.',
     };
   }
 }
@@ -131,7 +165,7 @@ export async function requestAndSubscribePush(): Promise<{
     return {
       subscribed: false,
       permission: 'unsupported',
-      reason: 'تم تفعيل الإشعارات المنبثقة والصوت داخل التطبيق.',
+      reason: 'هذا المتصفح لا يدعم إشعارات النظام؛ يمكنك استخدام التطبيق من متصفح كروم أو تثبيته كتطبيق.',
     };
   }
 
@@ -154,8 +188,8 @@ export async function requestAndSubscribePush(): Promise<{
       permission,
       reason:
         permission === 'denied'
-          ? 'تم حظر إشعارات النظام من إعدادات المتصفح؛ فعّل إذن الإشعارات من أيقونة القفل بجانب العنوان ليظهر الإشعار على الشاشة بصوت الجهاز.'
-          : 'يرجى السماح بإذن الإشعارات عند الطلب حتى تظهر على شاشة الهاتف بصوت الجهاز الأصلي.',
+          ? 'تم حظر إشعارات الموقع من إعدادات المتصفح؛ افتح أيقونة القفل بجانب عنوان الموقع وفعّل الإشعارات ثم أعد المحاولة.'
+          : 'يرجى الضغط على "سماح" عند ظهور نافذة إذن الإشعارات لتصل الإشعارات خارج المتصفح بصوت الهاتف.',
     };
   }
 
@@ -195,8 +229,8 @@ export async function showOsNotification(
     playBuiltInNotifChime();
     inAppSoundPlayed = true;
   } else if (mode === 'device') {
-    // Only use fallback chime if native OS notifications are NOT permitted/supported.
-    // Otherwise let the operating system display the heads-up banner and play the real device notification sound!
+    // Never play the browser's synthetic chime when OS notifications are permitted;
+    // let the operating system play the device's real notification sound.
     if (!hasOsNotificationSupport) {
       playBuiltInNotifChime();
       inAppSoundPlayed = true;
@@ -207,8 +241,6 @@ export async function showOsNotification(
     return false;
   }
 
-  // Keep native OS sound enabled whenever mode === 'device' (silent: false),
-  // and still show the OS banner (silent: true) when an in-app custom/builtin sound already played or muted.
   const shouldMuteOsBanner = mode !== 'device' || inAppSoundPlayed;
   const resolvedIcon = branding?.systemLogoUrl || '/pwa-192x192.png';
 
@@ -221,7 +253,7 @@ export async function showOsNotification(
     silent: shouldMuteOsBanner,
     dir: 'rtl',
     lang: 'ar',
-    vibrate: mode === 'muted' ? undefined : [200, 100, 200],
+    vibrate: mode === 'muted' ? undefined : [250, 120, 250],
     data: notif,
   };
 
@@ -244,20 +276,54 @@ export async function showOsNotification(
     };
     return true;
   } catch {
-    if (mode === 'device' && !inAppSoundPlayed) {
-      playBuiltInNotifChime();
-    }
     return false;
   }
 }
 
 export async function sendTestOsNotification(
   branding?: OsNotificationBranding
-): Promise<{ sentViaPush: boolean; shownLocally: boolean; permission: NotificationPermission | 'unsupported' }> {
-  let permission = getNotificationPermissionState();
-  if (permission === 'default') {
-    const subRes = await requestAndSubscribePush();
-    permission = subRes.permission;
+): Promise<{
+  sentViaPush: boolean;
+  shownLocally: boolean;
+  subscribed: boolean;
+  permission: NotificationPermission | 'unsupported';
+  reason?: string;
+}> {
+  let subRes: { subscribed: boolean; permission: NotificationPermission | 'unsupported'; reason?: string };
+  const currentPerm = getNotificationPermissionState();
+  if (currentPerm === 'default') {
+    subRes = await requestAndSubscribePush();
+  } else if (currentPerm === 'granted') {
+    subRes = await syncPushSubscription();
+  } else {
+    subRes = { subscribed: false, permission: currentPerm };
+  }
+
+  let sentViaPush = false;
+  let pushReason = subRes.reason;
+
+  if (subRes.subscribed) {
+    try {
+      const res = await apiFetch<{ sent: number; total: number; errors?: string[] }>('/api/push/test', {
+        method: 'POST',
+      });
+      sentViaPush = res.sent > 0;
+      if (!sentViaPush && res.errors && res.errors.length > 0) {
+        pushReason = `تعذر تسليم إشعار الدفع من الخادم (${res.errors[0]}).`;
+      }
+    } catch (err) {
+      sentViaPush = false;
+      pushReason = err instanceof Error ? err.message : pushReason;
+    }
+  }
+
+  if (sentViaPush) {
+    return {
+      sentViaPush: true,
+      shownLocally: false,
+      subscribed: true,
+      permission: subRes.permission,
+    };
   }
 
   const brandName = branding?.systemName?.trim() || 'بازار كليوباترا';
@@ -271,17 +337,11 @@ export async function sendTestOsNotification(
 
   const shownLocally = await showOsNotification(testNotif, undefined, branding);
 
-  let sentViaPush = false;
-  if (!shownLocally) {
-    try {
-      const res = await apiFetch<{ sent: number; total: number }>('/api/push/test', {
-        method: 'POST',
-      });
-      sentViaPush = res.sent > 0;
-    } catch {
-      sentViaPush = false;
-    }
-  }
-
-  return { sentViaPush, shownLocally, permission };
+  return {
+    sentViaPush: false,
+    shownLocally,
+    subscribed: subRes.subscribed,
+    permission: subRes.permission,
+    reason: pushReason,
+  };
 }

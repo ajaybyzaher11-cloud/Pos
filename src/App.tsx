@@ -136,6 +136,7 @@ export default function App() {
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     getNotificationPermissionState()
   );
+  const [pushSubscribed, setPushSubscribed] = useState(false);
   const [enablingPush, setEnablingPush] = useState(false);
   const [pushStatusMsg, setPushStatusMsg] = useState<string | null>(null);
   const [notifConsentOpen, setNotifConsentOpen] = useState(false);
@@ -860,10 +861,37 @@ export default function App() {
   // Sync Web Push subscription automatically when already granted & handle OS notification deep-links
   useEffect(() => {
     if (!user || !token) return;
-    setNotifPermission(getNotificationPermissionState());
-    if (getNotificationPermissionState() === 'granted') {
-      void syncPushSubscription();
+    let active = true;
+    const refreshPushSync = async () => {
+      const perm = getNotificationPermissionState();
+      if (!active) return;
+      setNotifPermission(perm);
+      if (perm === 'granted') {
+        const res = await syncPushSubscription();
+        if (!active) return;
+        setPushSubscribed(res.subscribed);
+        if (!res.subscribed && res.reason) {
+          setPushStatusMsg((prev) => prev ?? res.reason ?? null);
+        }
+      } else {
+        setPushSubscribed(false);
+      }
+    };
+
+    void refreshPushSync();
+
+    const onSwControllerChange = () => {
+      void refreshPushSync();
+    };
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('controllerchange', onSwControllerChange);
     }
+    const onFocusSync = () => {
+      if (getNotificationPermissionState() === 'granted') {
+        void refreshPushSync();
+      }
+    };
+    window.addEventListener('focus', onFocusSync);
 
     const params = new URLSearchParams(window.location.search);
     const notifKind = params.get('notifKind') as LiveNotification['kind'] | null;
@@ -885,6 +913,14 @@ export default function App() {
       });
       window.history.replaceState({}, '', window.location.pathname);
     }
+
+    return () => {
+      active = false;
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('controllerchange', onSwControllerChange);
+      }
+      window.removeEventListener('focus', onFocusSync);
+    };
   }, [user, token, handleNotificationClick]);
 
   useEffect(() => {
@@ -976,12 +1012,13 @@ export default function App() {
     try {
       const result = await requestAndSubscribePush();
       setNotifPermission(result.permission);
+      setPushSubscribed(result.subscribed);
       const brandName = systemBrandingRef.current.systemName;
       const welcomeNotif: LiveNotification = {
         id: `welcome-notif-${Date.now()}`,
         kind: 'NOTE',
         title: `تم تفعيل الإشعارات — ${brandName}`,
-        message: 'ستصلك إشعارات الدردشة والملاحظات والمبيعات والهالك والاسترجاع على الشاشة بصوت الجهاز.',
+        message: 'ستصلك إشعارات الدردشة والملاحظات والمبيعات والهالك والاسترجاع خارج المتصفح وبصوت الجهاز.',
         created_at: new Date().toISOString(),
       };
       if (playConfirmation && user) {
@@ -991,11 +1028,11 @@ export default function App() {
       if (result.permission === 'granted') {
         setPushStatusMsg(
           result.subscribed
-            ? 'تم تفعيل إشعارات الشاشة وصوت الجهاز بنجاح.'
-            : result.reason ?? 'تم تفعيل إشعارات الشاشة وصوت الجهاز بنجاح.'
+            ? 'تم ربط إشعارات خارج المتصفح وصوت الجهاز بنجاح.'
+            : result.reason ?? 'الإذن مفعّل، لكن تعذر ربط خدمة الدفع في الخلفية على هذا المتصفح.'
         );
       } else {
-        setPushStatusMsg(result.reason ?? 'يرجى السماح بإذن الإشعارات من المتصفح ليظهر الإشعار على الشاشة.');
+        setPushStatusMsg(result.reason ?? 'يرجى السماح بإذن الإشعارات من المتصفح ليظهر الإشعار خارج المتصفح.');
       }
     } finally {
       setEnablingPush(false);
@@ -1018,33 +1055,36 @@ export default function App() {
 
   const handleSendTestPush = async () => {
     unlockNotificationAudio();
-    const brandName = systemBrandingRef.current.systemName;
-    if (user) {
-      presentLiveNotifications(
-        [
-          {
-            id: `local-test-${Date.now()}`,
-            kind: 'NOTE',
-            title: `إشعار تجريبي — ${brandName}`,
-            message: 'الإشعارات على الشاشة وصوت الجهاز مفعّلان ويعملان بنجاح الآن.',
-            created_at: new Date().toISOString(),
-          },
-        ],
-        user,
-        { skipSound: true, forceBanner: true }
-      );
-    }
     setEnablingPush(true);
     setPushStatusMsg(null);
     try {
       const res = await sendTestOsNotification(systemBrandingRef.current);
       setNotifPermission(res.permission);
+      setPushSubscribed(res.subscribed);
       if (res.permission === 'denied') {
-        setPushStatusMsg('إذن الإشعارات محظور في المتصفح؛ فعّله من إعدادات الموقع بجانب رابط الصفحة ليظهر على الشاشة.');
-      } else if (res.sentViaPush || res.shownLocally) {
-        setPushStatusMsg('تم إرسال إشعار على الشاشة باستخدام صوت إشعارات جهازك.');
-      } else {
-        setPushStatusMsg('تم إظهار التنبيه المنبثق داخل التطبيق.');
+        setPushStatusMsg('إذن الإشعارات محظور في المتصفح؛ فعّله من إعدادات الموقع بجانب رابط الصفحة ليظهر خارج المتصفح.');
+      } else if (res.sentViaPush) {
+        setPushStatusMsg('تم إرسال إشعار خارج المتصفح من الخادم بصوت جهازك الأصلي.');
+      } else if (res.shownLocally) {
+        setPushStatusMsg(
+          res.reason ?? 'تم إظهار الإشعار على الشاشة، لكن خدمة الدفع في الخلفية غير مربوطة بالكامل على هذا الجهاز.'
+        );
+      } else if (user) {
+        const brandName = systemBrandingRef.current.systemName;
+        presentLiveNotifications(
+          [
+            {
+              id: `local-test-${Date.now()}`,
+              kind: 'NOTE',
+              title: `إشعار تجريبي — ${brandName}`,
+              message: 'التنبيه يعمل داخل التطبيق فقط لأن المتصفح الحالي يمنع إشعارات النظام.',
+              created_at: new Date().toISOString(),
+            },
+          ],
+          user,
+          { skipSound: true, forceBanner: true }
+        );
+        setPushStatusMsg(res.reason ?? 'تعذر إظهار إشعار خارج المتصفح على هذا المتصفح.');
       }
     } finally {
       setEnablingPush(false);
@@ -1448,12 +1488,36 @@ export default function App() {
                           تجربة الإشعار والصوت
                         </button>
                       </div>
+                    ) : notifPermission === 'granted' && !pushSubscribed ? (
+                      <div className="space-y-1.5 text-[11px]">
+                        <div className="text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                          الإذن مسموح من الموقع، لكن ربط الإشعارات خارج المتصفح غير مكتمل على هذا الجهاز.
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={enablingPush}
+                            onClick={() => void handleEnableOsNotifications(true)}
+                            className="flex-1 px-2.5 py-1.5 rounded-md bg-[#132238] hover:bg-[#1C3150] text-white font-semibold cursor-pointer disabled:opacity-60"
+                          >
+                            {enablingPush ? 'جاري الربط...' : 'إعادة ربط إشعارات خارج المتصفح'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={enablingPush}
+                            onClick={() => void handleSendTestPush()}
+                            className="px-2.5 py-1.5 rounded-md bg-white border border-[#D8D3C8] hover:border-[#132238] text-[#132238] font-semibold cursor-pointer shrink-0"
+                          >
+                            تجربة
+                          </button>
+                        </div>
+                      </div>
                     ) : (
                       <div className="flex items-center justify-between gap-2 text-[11px]">
                         <span className="font-semibold text-emerald-700">
                           {notifPermission === 'granted'
-                            ? '✓ إشعارات الشاشة وصوت الجهاز مفعّلة'
-                            : '✓ النوافذ المنبثقة والصوت مفعّلة'}
+                            ? '✓ إشعارات خارج المتصفح وصوت الجهاز مفعّلة'
+                            : '✓ التنبيهات الداخلية مفعّلة'}
                         </span>
                         <button
                           type="button"

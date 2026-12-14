@@ -1,11 +1,18 @@
 /* eslint-disable no-restricted-globals */
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
 self.addEventListener('push', (event) => {
-  if (!event.data) return;
   let payload = {};
-  try {
-    payload = event.data.json();
-  } catch {
-    payload = { title: 'بازار كليوباترا', message: event.data.text() };
+  if (event.data) {
+    try {
+      payload = event.data.json();
+    } catch {
+      payload = { title: 'بازار كليوباترا', message: event.data.text() };
+    }
   }
 
   const title = payload.title || 'بازار كليوباترا';
@@ -14,24 +21,37 @@ self.addEventListener('push', (event) => {
   const icon = payload.icon || '/pwa-192x192.png';
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-      const hasVisibleClient = clientList.some((c) => c.visibilityState === 'visible');
-      if (hasVisibleClient) {
-        return undefined;
-      }
-      return self.registration.showNotification(title, {
-        body,
-        icon,
-        badge: '/pwa-192x192.png',
-        tag,
-        renotify: true,
-        silent: false,
-        dir: 'rtl',
-        lang: 'ar',
-        vibrate: [200, 100, 200],
-        data: payload,
-      });
-    })
+    self.registration
+      .getNotifications({ tag })
+      .then((existing) => {
+        const alreadyShown = Array.isArray(existing) && existing.length > 0;
+        return self.registration.showNotification(title, {
+          body,
+          icon,
+          badge: '/pwa-192x192.png',
+          tag,
+          renotify: !alreadyShown,
+          silent: alreadyShown,
+          dir: 'rtl',
+          lang: 'ar',
+          vibrate: alreadyShown ? undefined : [250, 120, 250],
+          data: payload,
+        });
+      })
+      .catch(() =>
+        self.registration.showNotification(title, {
+          body,
+          icon,
+          badge: '/pwa-192x192.png',
+          tag,
+          renotify: true,
+          silent: false,
+          dir: 'rtl',
+          lang: 'ar',
+          vibrate: [250, 120, 250],
+          data: payload,
+        })
+      )
   );
 });
 

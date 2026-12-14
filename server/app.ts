@@ -324,7 +324,13 @@ async function dispatchWebPush(
               ? err.message
               : 'push_error';
         errors.push(`${statusCode || 'ERR'}: ${bodyMsg}`);
-        if (statusCode === 403 || statusCode === 404 || statusCode === 410) {
+        if (
+          statusCode === 401 ||
+          statusCode === 403 ||
+          statusCode === 404 ||
+          statusCode === 410 ||
+          (statusCode === 400 && /vapid|mismatch|unsubscribed/i.test(bodyMsg))
+        ) {
           await dbRun('DELETE FROM push_subscriptions WHERE id = ?', [sub.id]);
         }
       }
@@ -2810,7 +2816,11 @@ export function createExpressApp(): express.Express {
           for (const tbl of sqliteTables) {
             await tx.run(`DELETE FROM ${tbl}`);
           }
-          await tx.run('DELETE FROM sqlite_sequence');
+          try {
+            await tx.run('DELETE FROM sqlite_sequence');
+          } catch {
+            // sqlite_sequence may not exist if no AUTOINCREMENT rows were inserted yet
+          }
         }
 
         await tx.run(

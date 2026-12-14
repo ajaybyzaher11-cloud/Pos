@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
@@ -78,6 +78,10 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [systemName, setSystemName] = useState(systemSettings.system_name || 'بازار كليوباترا');
+
+  useEffect(() => {
+    setSystemName(systemSettings.system_name || 'بازار كليوباترا');
+  }, [systemSettings.system_name]);
   const [savingName, setSavingName] = useState(false);
   const [logoBusy, setLogoBusy] = useState(false);
   const [brandingMsg, setBrandingMsg] = useState<string | null>(null);

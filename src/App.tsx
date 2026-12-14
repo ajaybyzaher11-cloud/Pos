@@ -22,7 +22,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { apiFetch, formatMoney, setAuthToken, setUnauthorizedHandler } from './api.ts';
+import { apiFetch, formatMoney, getAuthToken, setAuthToken, setUnauthorizedHandler } from './api.ts';
 import { AuthScreen } from './components/AuthScreen.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
 import { InventoryView } from './components/InventoryView.tsx';
@@ -190,6 +190,15 @@ export default function App() {
     }
   }, []);
 
+  const getDefaultTabForUser = useCallback((u: PublicUser): TabId => {
+    if (u.role === 'SUPER_ADMIN' || u.role === 'ADMIN') return 'dashboard';
+    if (u.custom_permissions.can_sell) return 'pos';
+    if (u.custom_permissions.can_view_stock) return 'inventory';
+    if (u.custom_permissions.can_request_return || u.custom_permissions.can_report_damage) return 'returns_damage';
+    if (u.custom_permissions.can_use_notes_chat) return 'notes_chat';
+    return 'pos';
+  }, []);
+
   const checkBootstrapStatus = useCallback(async () => {
     setBootstrapError(null);
     try {
@@ -197,9 +206,28 @@ export default function App() {
         needsBootstrap: boolean;
         persistentDbConfigured?: boolean;
       }>('/api/auth/bootstrap-status');
-      setNeedsBootstrap(Boolean(res.needsBootstrap));
+      const needsBoot = Boolean(res.needsBootstrap);
+      setNeedsBootstrap(needsBoot);
       setPersistentDbConfigured(res.persistentDbConfigured !== false);
       await fetchSystemSettings();
+
+      if (needsBoot) {
+        setAuthToken(null);
+      } else {
+        const savedToken = getAuthToken();
+        if (savedToken) {
+          try {
+            const me = await apiFetch<{ user: PublicUser }>('/api/auth/me', {
+              skipUnauthorizedHandler: true,
+            });
+            setToken(savedToken);
+            setUser(me.user);
+            setActiveTab(getDefaultTabForUser(me.user));
+          } catch {
+            setAuthToken(null);
+          }
+        }
+      }
     } catch (err) {
       setNeedsBootstrap(false);
       setBootstrapError(
@@ -208,7 +236,7 @@ export default function App() {
     } finally {
       setCheckingBootstrap(false);
     }
-  }, [fetchSystemSettings]);
+  }, [fetchSystemSettings, getDefaultTabForUser]);
 
   useEffect(() => {
     void checkBootstrapStatus();
@@ -436,20 +464,12 @@ export default function App() {
     [applyAlertsPayload, fetchSystemSettings, presentLiveNotifications]
   );
 
-  const getDefaultTabForUser = useCallback((u: PublicUser): TabId => {
-    if (u.role === 'SUPER_ADMIN' || u.role === 'ADMIN') return 'dashboard';
-    if (u.custom_permissions.can_sell) return 'pos';
-    if (u.custom_permissions.can_view_stock) return 'inventory';
-    if (u.custom_permissions.can_request_return || u.custom_permissions.can_report_damage) return 'returns_damage';
-    if (u.custom_permissions.can_use_notes_chat) return 'notes_chat';
-    return 'pos';
-  }, []);
-
   const handleAuthenticated = (authedUser: PublicUser, issuedToken: string) => {
     knownNotifIdsRef.current.clear();
     alertsInitializedRef.current = false;
     setNeedsBootstrap(false);
     setSessionNotice(null);
+    setAuthToken(issuedToken);
     setToken(issuedToken);
     setUser(authedUser);
     setActiveTab(getDefaultTabForUser(authedUser));
@@ -474,6 +494,9 @@ export default function App() {
     setStocktaking([]);
     setNotifications([]);
     setToasts([]);
+    setPushSubscribed(false);
+    setPushStatusMsg(null);
+    setNotifOpen(false);
     setChatUnread({ total_unread: 0, group_unread: 0, by_peer: {} });
     setUnseenDamageCount(0);
     setChatTargetRequest(null);

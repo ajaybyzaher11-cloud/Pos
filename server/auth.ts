@@ -6,7 +6,7 @@ function getEnvSessionSecret(): string {
 }
 
 let runtimeSessionSecret = getEnvSessionSecret() || crypto.randomBytes(32).toString('hex');
-const TOKEN_TTL_MS = 1000 * 60 * 60 * 16; // 16 hours
+const TOKEN_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 
 export interface SessionPayload {
   userId: number;

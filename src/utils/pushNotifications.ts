@@ -60,9 +60,12 @@ async function getReadyRegistration(): Promise<ServiceWorkerRegistration | null>
     }
     const readyWithTimeout = await Promise.race<ServiceWorkerRegistration | null>([
       navigator.serviceWorker.ready,
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
     ]);
-    return readyWithTimeout ?? existing ?? null;
+    if (readyWithTimeout?.active) {
+      return readyWithTimeout;
+    }
+    return existing?.active ? existing : null;
   } catch {
     return null;
   }

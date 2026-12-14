@@ -220,7 +220,9 @@ export default function App() {
     (incoming: LiveNotification[], currentUser: PublicUser, opts?: { skipSound?: boolean; forceBanner?: boolean }) => {
       if (incoming.length === 0) return;
       const choice = getUserNotifChoice(currentUser.id);
-      if (choice !== 'declined' || opts?.forceBanner) {
+      const osAllowed = getNotificationPermissionState() === 'granted';
+
+      const showInAppFallback = () => {
         const addedIds = new Set(incoming.slice(0, 3).map((x) => x.id));
         setToasts((prev) => {
           const merged = [...incoming, ...prev];
@@ -236,9 +238,22 @@ export default function App() {
         setTimeout(() => {
           setToasts((prev) => prev.filter((t) => !addedIds.has(t.id)));
         }, 7500);
+      };
+
+      // Only show in-app banner when OS notifications are NOT active (or explicit fallback).
+      // When OS notifications are allowed, deliver strictly via the device notification system.
+      if (!osAllowed || opts?.forceBanner) {
+        if (choice !== 'declined' || opts?.forceBanner) {
+          showInAppFallback();
+        }
       }
+
       if (!opts?.skipSound && choice === 'accepted') {
-        void showOsNotification(incoming[0], undefined, systemBrandingRef.current);
+        void showOsNotification(incoming[0], undefined, systemBrandingRef.current).then((shown) => {
+          if (!shown && !opts?.forceBanner) {
+            showInAppFallback();
+          }
+        });
       }
     },
     []
@@ -1013,22 +1028,40 @@ export default function App() {
       const result = await requestAndSubscribePush();
       setNotifPermission(result.permission);
       setPushSubscribed(result.subscribed);
+      if (result.permission === 'granted') {
+        setToasts([]);
+      }
       const brandName = systemBrandingRef.current.systemName;
       const welcomeNotif: LiveNotification = {
         id: `welcome-notif-${Date.now()}`,
         kind: 'NOTE',
         title: `تم تفعيل الإشعارات — ${brandName}`,
-        message: 'ستصلك إشعارات الدردشة والملاحظات والمبيعات والهالك والاسترجاع خارج المتصفح وبصوت الجهاز.',
+        message: 'ستصلك إشعارات الدردشة والملاحظات والمبيعات والهالك والاسترجاع على شاشة الهاتف وبصوت الجهاز.',
         created_at: new Date().toISOString(),
       };
       if (playConfirmation && user) {
-        presentLiveNotifications([welcomeNotif], user, { skipSound: true, forceBanner: true });
-        void showOsNotification(welcomeNotif, undefined, systemBrandingRef.current);
+        if (result.subscribed) {
+          try {
+            const pushRes = await apiFetch<{ sent: number }>('/api/push/test', {
+              method: 'POST',
+              body: JSON.stringify({ delaySeconds: 0 }),
+            });
+            if (!pushRes.sent) {
+              void showOsNotification(welcomeNotif, undefined, systemBrandingRef.current);
+            }
+          } catch {
+            void showOsNotification(welcomeNotif, undefined, systemBrandingRef.current);
+          }
+        } else if (result.permission === 'granted') {
+          void showOsNotification(welcomeNotif, undefined, systemBrandingRef.current);
+        } else {
+          presentLiveNotifications([welcomeNotif], user, { skipSound: true, forceBanner: true });
+        }
       }
       if (result.permission === 'granted') {
         setPushStatusMsg(
           result.subscribed
-            ? 'تم ربط إشعارات خارج المتصفح وصوت الجهاز بنجاح.'
+            ? 'تم ربط إشعارات شاشة الهاتف وصوت الجهاز بنجاح.'
             : result.reason ?? 'الإذن مفعّل، لكن تعذر ربط خدمة الدفع في الخلفية على هذا المتصفح.'
         );
       } else {
@@ -1053,21 +1086,25 @@ export default function App() {
     setNotifConsentOpen(false);
   };
 
-  const handleSendTestPush = async () => {
+  const handleSendTestPush = async (delaySeconds = 0) => {
     unlockNotificationAudio();
     setEnablingPush(true);
-    setPushStatusMsg(null);
+    setPushStatusMsg(
+      delaySeconds > 0
+        ? `أقفل شاشة الهاتف الآن؛ سيصلك الإشعار على شاشة القفل خلال ${delaySeconds} ثوانٍ.`
+        : null
+    );
     try {
-      const res = await sendTestOsNotification(systemBrandingRef.current);
+      const res = await sendTestOsNotification(systemBrandingRef.current, delaySeconds);
       setNotifPermission(res.permission);
       setPushSubscribed(res.subscribed);
       if (res.permission === 'denied') {
-        setPushStatusMsg('إذن الإشعارات محظور في المتصفح؛ فعّله من إعدادات الموقع بجانب رابط الصفحة ليظهر خارج المتصفح.');
+        setPushStatusMsg('إذن الإشعارات محظور في المتصفح؛ فعّله من إعدادات الموقع بجانب رابط الصفحة ليظهر على شاشة الهاتف.');
       } else if (res.sentViaPush) {
-        setPushStatusMsg('تم إرسال إشعار خارج المتصفح من الخادم بصوت جهازك الأصلي.');
+        setPushStatusMsg('تم إرسال الإشعار بنجاح ليظهر على شاشة هاتفك وبصوت جهازك الأصلي.');
       } else if (res.shownLocally) {
         setPushStatusMsg(
-          res.reason ?? 'تم إظهار الإشعار على الشاشة، لكن خدمة الدفع في الخلفية غير مربوطة بالكامل على هذا الجهاز.'
+          res.reason ?? 'تم إظهار إشعار نظام محلي، لكن خدمة الدفع في الخلفية غير مربوطة بالكامل على هذا الجهاز.'
         );
       } else if (user) {
         const brandName = systemBrandingRef.current.systemName;
@@ -1513,25 +1550,40 @@ export default function App() {
                         </div>
                       </div>
                     ) : (
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="font-semibold text-emerald-700">
-                          {notifPermission === 'granted'
-                            ? '✓ إشعارات خارج المتصفح وصوت الجهاز مفعّلة'
-                            : '✓ التنبيهات الداخلية مفعّلة'}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={enablingPush}
-                          onClick={() => void handleSendTestPush()}
-                          className="px-2.5 py-1 rounded-md bg-white border border-[#D8D3C8] hover:border-[#132238] text-[#132238] font-semibold cursor-pointer shrink-0"
-                        >
-                          تجربة الإشعار والصوت
-                        </button>
+                      <div className="space-y-1.5 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-emerald-700">
+                            {notifPermission === 'granted'
+                              ? '✓ إشعارات شاشة الهاتف وصوت الجهاز مفعّلة'
+                              : '✓ التنبيهات الداخلية مفعّلة'}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={enablingPush}
+                            onClick={() => void handleSendTestPush(0)}
+                            className="px-2.5 py-1 rounded-md bg-white border border-[#D8D3C8] hover:border-[#132238] text-[#132238] font-semibold cursor-pointer shrink-0 disabled:opacity-60"
+                          >
+                            تجربة الآن
+                          </button>
+                        </div>
+                        {notifPermission === 'granted' && pushSubscribed && (
+                          <button
+                            type="button"
+                            disabled={enablingPush}
+                            onClick={() => void handleSendTestPush(5)}
+                            className="w-full px-2.5 py-1.5 rounded-md bg-[#132238] hover:bg-[#1C3150] text-white font-semibold cursor-pointer disabled:opacity-60"
+                          >
+                            {enablingPush ? 'انتظر 5 ثوانٍ وأقفل الشاشة...' : 'تجربة على شاشة القفل (بعد 5 ثوانٍ)'}
+                          </button>
+                        )}
                       </div>
                     )}
                     {pushStatusMsg && (
-                      <div className="text-[11px] text-[#132238] font-medium">{pushStatusMsg}</div>
+                      <div className="text-[11px] text-[#132238] font-medium leading-relaxed">{pushStatusMsg}</div>
                     )}
+                    <div className="text-[10px] text-slate-500 leading-relaxed">
+                      لظهور الإشعارات على شاشة القفل مثل باقي التطبيقات: ثبّت التطبيق من المتصفح، ومن إعدادات الهاتف (التطبيقات ← الإشعارات) فعّل «إشعارات شاشة القفل» و«الإشعارات العائمة».
+                    </div>
 
                     <NotificationSoundControls
                       soundMode={soundMode}

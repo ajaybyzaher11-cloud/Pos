@@ -3118,13 +3118,18 @@ export function createExpressApp(): express.Express {
     requireAuth,
     asyncHandler(async (req: AuthedRequest, res: Response) => {
       const actor = req.authUser!;
+      const rawDelay = Number(req.body?.delaySeconds ?? 0);
+      const delaySec = Number.isFinite(rawDelay) ? Math.min(10, Math.max(0, Math.round(rawDelay))) : 0;
+      if (delaySec > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delaySec * 1000));
+      }
       const sys = await getSystemSettings();
       const now = new Date().toISOString();
       const testNotif: LiveNotification = {
         id: `test-push-${actor.id}-${Date.now()}`,
         kind: 'NOTE',
         title: `إشعار تجريبي — ${sys.system_name}`,
-        message: `تم ربط إشعارات الهاتف والجهاز بنجاح لحساب ${actor.name}.`,
+        message: `تم وصول إشعار النظام إلى هاتفك بنجاح لحساب ${actor.name}.`,
         created_at: now,
       };
       const result = await dispatchWebPush(testNotif, (m) => m.userId === actor.id);

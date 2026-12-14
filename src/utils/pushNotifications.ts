@@ -243,12 +243,20 @@ export async function showOsNotification(
 
   const shouldMuteOsBanner = mode !== 'device' || inAppSoundPlayed;
   const resolvedIcon = branding?.systemLogoUrl || '/pwa-192x192.png';
+  const parsedTime = notif.created_at ? Date.parse(notif.created_at) : NaN;
+  const timestamp = Number.isFinite(parsedTime) ? parsedTime : Date.now();
 
-  const options: NotificationOptions & { renotify?: boolean; vibrate?: number[]; silent?: boolean } = {
+  const options: NotificationOptions & {
+    renotify?: boolean;
+    vibrate?: number[];
+    silent?: boolean;
+    timestamp?: number;
+  } = {
     body: notif.message,
     icon: resolvedIcon,
-    badge: '/pwa-192x192.png',
+    badge: '/notif-badge.png',
     tag: notif.id,
+    timestamp,
     renotify: true,
     silent: shouldMuteOsBanner,
     dir: 'rtl',
@@ -260,6 +268,14 @@ export async function showOsNotification(
   try {
     const reg = await getReadyRegistration();
     if (reg && 'showNotification' in reg) {
+      try {
+        const existing = await reg.getNotifications({ tag: notif.id });
+        if (Array.isArray(existing) && existing.length > 0) {
+          return true;
+        }
+      } catch {
+        // ignore getNotifications failure and continue
+      }
       await reg.showNotification(notif.title, options);
       return true;
     }
@@ -281,7 +297,8 @@ export async function showOsNotification(
 }
 
 export async function sendTestOsNotification(
-  branding?: OsNotificationBranding
+  branding?: OsNotificationBranding,
+  delaySeconds = 0
 ): Promise<{
   sentViaPush: boolean;
   shownLocally: boolean;
@@ -306,10 +323,15 @@ export async function sendTestOsNotification(
     try {
       const res = await apiFetch<{ sent: number; total: number; errors?: string[] }>('/api/push/test', {
         method: 'POST',
+        body: JSON.stringify({ delaySeconds }),
       });
       sentViaPush = res.sent > 0;
-      if (!sentViaPush && res.errors && res.errors.length > 0) {
-        pushReason = `تعذر تسليم إشعار الدفع من الخادم (${res.errors[0]}).`;
+      if (!sentViaPush) {
+        if (res.errors && res.errors.length > 0) {
+          pushReason = `تعذر تسليم إشعار الدفع من الخادم (${res.errors[0]}).`;
+        } else if (res.total === 0) {
+          pushReason = 'لا يوجد اشتراك مسجل لهذا الجهاز على الخادم؛ اضغط إعادة ربط الإشعارات.';
+        }
       }
     } catch (err) {
       sentViaPush = false;
@@ -331,7 +353,7 @@ export async function sendTestOsNotification(
     id: `local-test-${Date.now()}`,
     kind: 'NOTE',
     title: `إشعار تجريبي — ${brandName}`,
-    message: 'تم إظهار الإشعار على الشاشة باستخدام صوت إشعارات الجهاز بنجاح.',
+    message: 'تم إظهار الإشعار على شاشة الجهاز بصوت الإشعارات الأصلي.',
     created_at: new Date().toISOString(),
   };
 

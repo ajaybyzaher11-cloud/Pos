@@ -5,6 +5,25 @@ self.addEventListener('message', (event) => {
   }
 });
 
+async function resolveNotificationIcon(rawIcon) {
+  const fallback = '/pwa-192x192.png';
+  if (!rawIcon || rawIcon === fallback) {
+    return fallback;
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1200);
+    const res = await fetch(rawIcon, { signal: controller.signal, cache: 'force-cache' });
+    clearTimeout(timer);
+    if (res && res.ok) {
+      return rawIcon;
+    }
+  } catch {
+    // fallback immediately to precached app icon so lockscreen delivery never stalls
+  }
+  return fallback;
+}
+
 self.addEventListener('push', (event) => {
   let payload = {};
   if (event.data) {
@@ -18,40 +37,30 @@ self.addEventListener('push', (event) => {
   const title = payload.title || 'بازار كليوباترا';
   const body = payload.message || 'يوجد إشعار جديد في النظام';
   const tag = payload.id || `cb-${Date.now()}`;
-  const icon = payload.icon || '/pwa-192x192.png';
+  const parsedTime = payload.created_at ? Date.parse(payload.created_at) : NaN;
+  const timestamp = Number.isFinite(parsedTime) ? parsedTime : Date.now();
 
   event.waitUntil(
-    self.registration
-      .getNotifications({ tag })
-      .then((existing) => {
-        const alreadyShown = Array.isArray(existing) && existing.length > 0;
-        return self.registration.showNotification(title, {
-          body,
-          icon,
-          badge: '/pwa-192x192.png',
-          tag,
-          renotify: !alreadyShown,
-          silent: alreadyShown,
-          dir: 'rtl',
-          lang: 'ar',
-          vibrate: alreadyShown ? undefined : [250, 120, 250],
-          data: payload,
-        });
-      })
-      .catch(() =>
-        self.registration.showNotification(title, {
-          body,
-          icon,
-          badge: '/pwa-192x192.png',
-          tag,
-          renotify: true,
-          silent: false,
-          dir: 'rtl',
-          lang: 'ar',
-          vibrate: [250, 120, 250],
-          data: payload,
-        })
-      )
+    Promise.all([
+      self.registration.getNotifications({ tag }).catch(() => []),
+      resolveNotificationIcon(payload.icon),
+    ]).then(([existing, icon]) => {
+      const alreadyShown = Array.isArray(existing) && existing.length > 0;
+      return self.registration.showNotification(title, {
+        body,
+        icon,
+        badge: '/notif-badge.png',
+        tag,
+        timestamp,
+        renotify: !alreadyShown,
+        silent: alreadyShown,
+        requireInteraction: false,
+        dir: 'rtl',
+        lang: 'ar',
+        vibrate: alreadyShown ? undefined : [250, 120, 250],
+        data: payload,
+      });
+    })
   );
 });
 

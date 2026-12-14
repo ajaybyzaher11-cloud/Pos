@@ -11,6 +11,7 @@ self.addEventListener('push', (event) => {
   const title = payload.title || 'بازار كليوباترا';
   const body = payload.message || 'يوجد إشعار جديد في النظام';
   const tag = payload.id || `cb-${Date.now()}`;
+  const icon = payload.icon || '/pwa-192x192.png';
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
@@ -20,14 +21,14 @@ self.addEventListener('push', (event) => {
       }
       return self.registration.showNotification(title, {
         body,
-        icon: '/pwa-192x192.png',
+        icon,
         badge: '/pwa-192x192.png',
         tag,
-        renotify: false,
+        renotify: true,
         silent: false,
         dir: 'rtl',
         lang: 'ar',
-        vibrate: [180, 90, 180],
+        vibrate: [200, 100, 200],
         data: payload,
       });
     })

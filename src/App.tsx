@@ -15,6 +15,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Settings,
   ShoppingCart,
   Store,
   Truck,
@@ -32,6 +33,7 @@ import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
 import { SuppliersView } from './components/SuppliersView.tsx';
 import { AvatarSettingsModal, UserAvatar, type AvatarModalTarget } from './components/UserAvatar.tsx';
+import { SystemSettingsView } from './components/SystemSettingsView.tsx';
 import { UsersView } from './components/UsersView.tsx';
 import { NotificationConsentModal, NotificationSoundControls } from './components/NotificationConsentAndSound.tsx';
 import {
@@ -54,7 +56,6 @@ import {
 } from './utils/notificationSound.ts';
 import {
   getNotificationPermissionState,
-  playConfiguredNotificationSound,
   requestAndSubscribePush,
   sendTestOsNotification,
   showOsNotification,
@@ -78,6 +79,7 @@ import {
   type ReturnRequest,
   type StocktakingRow,
   type SuppliersDashboardData,
+  type SystemSettings,
 } from './types.ts';
 
 type TabId =
@@ -91,7 +93,8 @@ type TabId =
   | 'returns_damage'
   | 'reports'
   | 'notes_chat'
-  | 'users';
+  | 'users'
+  | 'settings';
 
 export default function App() {
   const [checkingBootstrap, setCheckingBootstrap] = useState(true);
@@ -146,6 +149,16 @@ export default function App() {
     group_avatar_url: null,
     team_avatar_url: null,
   });
+  const [systemSettings, setSystemSettings] = useState<SystemSettings>({
+    system_name: 'بازار كليوباترا',
+    system_logo_url: null,
+    group_avatar_url: null,
+    team_avatar_url: null,
+  });
+  const systemBrandingRef = useRef<{ systemName: string; systemLogoUrl: string | null }>({
+    systemName: 'بازار كليوباترا',
+    systemLogoUrl: null,
+  });
   const [toasts, setToasts] = useState<LiveNotification[]>([]);
   const [syncSignal, setSyncSignal] = useState(0);
   const [chatSignal, setChatSignal] = useState(0);
@@ -153,6 +166,28 @@ export default function App() {
   const wsRef = useRef<WebSocket | null>(null);
   const knownNotifIdsRef = useRef<Set<string>>(new Set());
   const alertsInitializedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    const resolvedName = systemSettings.system_name?.trim() || 'بازار كليوباترا';
+    systemBrandingRef.current = {
+      systemName: resolvedName,
+      systemLogoUrl: systemSettings.system_logo_url ?? null,
+    };
+    document.title = `${resolvedName} — نظام إدارة المبيعات والمخزون`;
+  }, [systemSettings.system_name, systemSettings.system_logo_url]);
+
+  const fetchSystemSettings = useCallback(async () => {
+    try {
+      const sys = await apiFetch<SystemSettings>('/api/system/settings');
+      setSystemSettings(sys);
+      setChatSettings({
+        group_avatar_url: sys.group_avatar_url ?? sys.system_logo_url ?? null,
+        team_avatar_url: sys.team_avatar_url ?? sys.system_logo_url ?? null,
+      });
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const checkBootstrapStatus = useCallback(async () => {
     setBootstrapError(null);
@@ -163,6 +198,7 @@ export default function App() {
       }>('/api/auth/bootstrap-status');
       setNeedsBootstrap(Boolean(res.needsBootstrap));
       setPersistentDbConfigured(res.persistentDbConfigured !== false);
+      await fetchSystemSettings();
     } catch (err) {
       setNeedsBootstrap(false);
       setBootstrapError(
@@ -171,7 +207,7 @@ export default function App() {
     } finally {
       setCheckingBootstrap(false);
     }
-  }, []);
+  }, [fetchSystemSettings]);
 
   useEffect(() => {
     void checkBootstrapStatus();
@@ -201,7 +237,7 @@ export default function App() {
         }, 7500);
       }
       if (!opts?.skipSound && choice === 'accepted') {
-        void showOsNotification(incoming[0]);
+        void showOsNotification(incoming[0], undefined, systemBrandingRef.current);
       }
     },
     []
@@ -363,17 +399,8 @@ export default function App() {
             .catch(() => {})
         );
       }
-      if ((should('chat_settings') || should('chat')) && (admin || currentUser.custom_permissions.can_use_notes_chat)) {
-        tasks.push(
-          apiFetch<ChatAvatarSettings>('/api/chat/settings')
-            .then((r) =>
-              setChatSettings({
-                group_avatar_url: r.group_avatar_url ?? null,
-                team_avatar_url: r.team_avatar_url ?? null,
-              })
-            )
-            .catch(() => {})
-        );
+      if (!scopes || should('system_settings') || should('chat_settings') || should('chat')) {
+        tasks.push(fetchSystemSettings());
       }
       if (!scopes || scopes.some((s) => ['products', 'returns', 'notes', 'damage', 'chat', 'alerts'].includes(s))) {
         tasks.push(
@@ -390,7 +417,7 @@ export default function App() {
 
       await Promise.all(tasks);
     },
-    [applyAlertsPayload, presentLiveNotifications]
+    [applyAlertsPayload, fetchSystemSettings, presentLiveNotifications]
   );
 
   const getDefaultTabForUser = useCallback((u: PublicUser): TabId => {
@@ -728,6 +755,7 @@ export default function App() {
         { id: 'reports' as TabId, label: 'التقرير اليومي والعمولات', icon: BarChart3, badge: 0 },
         { id: 'notes_chat' as TabId, label: 'الملاحظات والدردشة الفورية', icon: MessageSquare, badge: notesChatBadge },
         { id: 'users' as TabId, label: 'الحسابات والصلاحيات', icon: Users, badge: 0 },
+        { id: 'settings' as TabId, label: 'إعدادات النظام', icon: Settings, badge: 0 },
       ];
     }
     const items: Array<{ id: TabId; label: string; icon: typeof ShoppingCart; badge: number }> = [];
@@ -939,9 +967,6 @@ export default function App() {
 
   const handleEnableOsNotifications = async (playConfirmation = true) => {
     unlockNotificationAudio();
-    if (playConfirmation) {
-      void playConfiguredNotificationSound();
-    }
     if (user) {
       setUserNotifChoice(user.id, 'accepted');
       setUserNotifChoiceState('accepted');
@@ -951,24 +976,26 @@ export default function App() {
     try {
       const result = await requestAndSubscribePush();
       setNotifPermission(result.permission);
+      const brandName = systemBrandingRef.current.systemName;
       const welcomeNotif: LiveNotification = {
         id: `welcome-notif-${Date.now()}`,
         kind: 'NOTE',
-        title: 'تم تفعيل الإشعارات — بازار كليوباترا',
-        message: 'ستصلك تنبيهات الدردشة والملاحظات وعمليات البيع والهالك والاسترجاع فوراً بالصوت.',
+        title: `تم تفعيل الإشعارات — ${brandName}`,
+        message: 'ستصلك إشعارات الدردشة والملاحظات والمبيعات والهالك والاسترجاع على الشاشة بصوت الجهاز.',
         created_at: new Date().toISOString(),
       };
       if (playConfirmation && user) {
         presentLiveNotifications([welcomeNotif], user, { skipSound: true, forceBanner: true });
+        void showOsNotification(welcomeNotif, undefined, systemBrandingRef.current);
       }
       if (result.permission === 'granted') {
         setPushStatusMsg(
           result.subscribed
-            ? 'تم تفعيل إشعارات الهاتف والجهاز بالصوت بنجاح.'
-            : result.reason ?? 'تم تفعيل الإشعارات المنبثقة والصوت بنجاح.'
+            ? 'تم تفعيل إشعارات الشاشة وصوت الجهاز بنجاح.'
+            : result.reason ?? 'تم تفعيل إشعارات الشاشة وصوت الجهاز بنجاح.'
         );
       } else {
-        setPushStatusMsg(result.reason ?? 'تم تفعيل النوافذ المنبثقة والصوت داخل التطبيق.');
+        setPushStatusMsg(result.reason ?? 'يرجى السماح بإذن الإشعارات من المتصفح ليظهر الإشعار على الشاشة.');
       }
     } finally {
       setEnablingPush(false);
@@ -977,21 +1004,8 @@ export default function App() {
 
   const handleAcceptConsentPrompt = async () => {
     unlockNotificationAudio();
-    void playConfiguredNotificationSound();
-    if (user) {
-      setUserNotifChoice(user.id, 'accepted');
-      setUserNotifChoiceState('accepted');
-      const welcomeNotif: LiveNotification = {
-        id: `welcome-notif-${Date.now()}`,
-        kind: 'NOTE',
-        title: 'تم تفعيل الإشعارات — بازار كليوباترا',
-        message: 'ستصلك تنبيهات البيع والاسترجاع والهالك والملاحظات والدردشة فوراً بالصوت.',
-        created_at: new Date().toISOString(),
-      };
-      presentLiveNotifications([welcomeNotif], user, { skipSound: true, forceBanner: true });
-    }
     setNotifConsentOpen(false);
-    void handleEnableOsNotifications(false);
+    await handleEnableOsNotifications(true);
   };
 
   const handleDeclineConsentPrompt = () => {
@@ -1004,14 +1018,15 @@ export default function App() {
 
   const handleSendTestPush = async () => {
     unlockNotificationAudio();
+    const brandName = systemBrandingRef.current.systemName;
     if (user) {
       presentLiveNotifications(
         [
           {
             id: `local-test-${Date.now()}`,
             kind: 'NOTE',
-            title: 'إشعار تجريبي — بازار كليوباترا',
-            message: 'الإشعارات المنبثقة والصوت مفعّلان ويعملان بنجاح الآن.',
+            title: `إشعار تجريبي — ${brandName}`,
+            message: 'الإشعارات على الشاشة وصوت الجهاز مفعّلان ويعملان بنجاح الآن.',
             created_at: new Date().toISOString(),
           },
         ],
@@ -1022,11 +1037,14 @@ export default function App() {
     setEnablingPush(true);
     setPushStatusMsg(null);
     try {
-      const res = await sendTestOsNotification();
-      if (res.sentViaPush || res.shownLocally) {
-        setPushStatusMsg('تم إرسال إشعار تجريبي وتشغيل الصوت الآن.');
+      const res = await sendTestOsNotification(systemBrandingRef.current);
+      setNotifPermission(res.permission);
+      if (res.permission === 'denied') {
+        setPushStatusMsg('إذن الإشعارات محظور في المتصفح؛ فعّله من إعدادات الموقع بجانب رابط الصفحة ليظهر على الشاشة.');
+      } else if (res.sentViaPush || res.shownLocally) {
+        setPushStatusMsg('تم إرسال إشعار على الشاشة باستخدام صوت إشعارات جهازك.');
       } else {
-        setPushStatusMsg('تم إظهار الإشعار المنبثق وتشغيل الصوت التجريبي.');
+        setPushStatusMsg('تم إظهار التنبيه المنبثق داخل التطبيق.');
       }
     } finally {
       setEnablingPush(false);
@@ -1048,6 +1066,8 @@ export default function App() {
         persistentDbConfigured={persistentDbConfigured}
         bootstrapError={bootstrapError}
         sessionNotice={sessionNotice}
+        systemName={systemSettings.system_name}
+        systemLogoUrl={systemSettings.system_logo_url}
         onRetryStatus={checkBootstrapStatus}
         onAuthenticated={handleAuthenticated}
       />
@@ -1078,6 +1098,7 @@ export default function App() {
     reports: 'التقارير > التقرير اليومي والعمولات',
     notes_chat: 'التواصل > الملاحظات والدردشة الفورية',
     users: 'الإدارة > الحسابات والصلاحيات',
+    settings: 'الإدارة > إعدادات النظام',
   };
 
   return (
@@ -1086,11 +1107,19 @@ export default function App() {
       <aside className="hidden lg:flex w-64 bg-[#132238] text-white flex-col justify-between shrink-0 lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto">
         <div>
           <div className="px-5 py-6 border-b border-white/10 flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-[#C89B3C]/20 border border-[#C89B3C]/40 flex items-center justify-center text-[#E5BD67] shrink-0">
-              <Store className="w-5 h-5" />
+            <div className="w-10 h-10 rounded-lg bg-[#C89B3C]/20 border border-[#C89B3C]/40 flex items-center justify-center text-[#E5BD67] overflow-hidden shrink-0">
+              {systemSettings.system_logo_url ? (
+                <img
+                  src={systemSettings.system_logo_url}
+                  alt={systemSettings.system_name}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <Store className="w-5 h-5" />
+              )}
             </div>
             <div className="min-w-0">
-              <div className="text-base font-bold truncate">كليوباترا</div>
+              <div className="text-base font-bold truncate">{systemSettings.system_name || 'بازار كليوباترا'}</div>
               <div className="text-[11px] text-slate-300 truncate">نظام إدارة المبيعات والمخزون</div>
             </div>
           </div>
@@ -1167,9 +1196,22 @@ export default function App() {
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div className="w-72 max-w-[85vw] bg-[#132238] text-white flex flex-col justify-between p-4 overflow-y-auto">
             <div>
-              <div className="flex items-center justify-between pb-4 border-b border-white/10">
-                <span className="font-bold text-base">بازار كليوباترا</span>
-                <button onClick={() => setMobileMenuOpen(false)} className="text-slate-300 p-1">
+              <div className="flex items-center justify-between gap-2 pb-4 border-b border-white/10">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-[#C89B3C]/20 border border-[#C89B3C]/40 flex items-center justify-center text-[#E5BD67] overflow-hidden shrink-0">
+                    {systemSettings.system_logo_url ? (
+                      <img
+                        src={systemSettings.system_logo_url}
+                        alt={systemSettings.system_name}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <Store className="w-4 h-4" />
+                    )}
+                  </div>
+                  <span className="font-bold text-base truncate">{systemSettings.system_name || 'بازار كليوباترا'}</span>
+                </div>
+                <button onClick={() => setMobileMenuOpen(false)} className="text-slate-300 p-1 shrink-0">
                   <X className="w-5 h-5" />
                 </button>
               </div>
@@ -1256,7 +1298,7 @@ export default function App() {
               <Menu className="w-5 h-5" />
             </button>
             <div className="text-sm font-bold text-[#132238] truncate">
-              {navItems.find((n) => n.id === activeTab)?.label ?? 'بازار كليوباترا'}
+              {navItems.find((n) => n.id === activeTab)?.label ?? (systemSettings.system_name || 'بازار كليوباترا')}
             </div>
             <span className="hidden xl:inline text-slate-300">|</span>
             <span className="hidden xl:inline text-xs text-slate-500 whitespace-nowrap">{todayFormatted}</span>
@@ -1372,8 +1414,8 @@ export default function App() {
                   </div>
 
                   {/* External Phone & Desktop OS Push & Sound Control Strip */}
-                  <div className="px-3.5 py-2.5 border-b border-[#E5E1D8] bg-[#FAF8F3]/60 space-y-1.5">
-                    {userNotifChoice !== 'accepted' ? (
+                  <div className="px-3.5 py-2.5 border-b border-[#E5E1D8] bg-[#FAF8F3]/60 space-y-2">
+                    {userNotifChoice !== 'accepted' || notifPermission === 'default' ? (
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
@@ -1382,24 +1424,35 @@ export default function App() {
                           className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#132238] hover:bg-[#1C3150] text-white text-[11px] font-bold disabled:opacity-60 cursor-pointer"
                         >
                           <BellRing className="w-3.5 h-3.5 text-[#E5BD67]" />
-                          <span>{enablingPush ? 'جاري التفعيل...' : 'تفعيل النوافذ المنبثقة والصوت'}</span>
+                          <span>{enablingPush ? 'جاري التفعيل...' : 'تفعيل إشعارات الشاشة وصوت الجهاز'}</span>
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            setNotifOpen(false);
-                            setNotifConsentOpen(true);
-                          }}
+                          onClick={() => void handleSendTestPush()}
                           className="px-2.5 py-1.5 rounded-lg bg-white border border-[#D8D3C8] hover:border-[#132238] text-[#132238] text-[11px] font-semibold cursor-pointer shrink-0"
                         >
-                          إعداد
+                          تجربة
+                        </button>
+                      </div>
+                    ) : notifPermission === 'denied' ? (
+                      <div className="space-y-1.5 text-[11px]">
+                        <div className="text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                          إذن إشعارات المتصفح محظور حالياً؛ اسمح بالإشعارات من إعدادات الموقع بجانب رابط الصفحة ليظهر الإشعار على شاشة الهاتف بصوت الجهاز.
+                        </div>
+                        <button
+                          type="button"
+                          disabled={enablingPush}
+                          onClick={() => void handleSendTestPush()}
+                          className="w-full px-2.5 py-1 rounded-md bg-white border border-[#D8D3C8] hover:border-[#132238] text-[#132238] font-semibold cursor-pointer"
+                        >
+                          تجربة الإشعار والصوت
                         </button>
                       </div>
                     ) : (
                       <div className="flex items-center justify-between gap-2 text-[11px]">
                         <span className="font-semibold text-emerald-700">
                           {notifPermission === 'granted'
-                            ? '✓ إشعارات الجهاز والصوت مفعّلة'
+                            ? '✓ إشعارات الشاشة وصوت الجهاز مفعّلة'
                             : '✓ النوافذ المنبثقة والصوت مفعّلة'}
                         </span>
                         <button
@@ -1676,6 +1729,28 @@ export default function App() {
           {activeTab === 'users' && isAdmin && (
             <UsersView currentUser={user} users={users} onRefresh={() => loadAllData(user, ['users'])} />
           )}
+
+          {activeTab === 'settings' && isAdmin && (
+            <SystemSettingsView
+              systemSettings={systemSettings}
+              onSettingsUpdated={async (next) => {
+                setSystemSettings(next);
+                setChatSettings({
+                  group_avatar_url: next.group_avatar_url ?? next.system_logo_url ?? null,
+                  team_avatar_url: next.team_avatar_url ?? next.system_logo_url ?? null,
+                });
+              }}
+              onFactoryResetComplete={async () => {
+                setSystemSettings({
+                  system_name: 'بازار كليوباترا',
+                  system_logo_url: null,
+                  group_avatar_url: null,
+                  team_avatar_url: null,
+                });
+                handleLogout('تم تصفير النظام وإعادة ضبطه بالكامل بنجاح. يمكنك الآن إنشاء حساب المدير الجديد.');
+              }}
+            />
+          )}
         </main>
       </div>
 
@@ -1691,7 +1766,13 @@ export default function App() {
         }}
         onChatSettingsUpdated={async (nextSettings) => {
           setChatSettings(nextSettings);
-          await loadAllData(user, ['chat_settings', 'chat']);
+          setSystemSettings((prev) => ({
+            ...prev,
+            system_logo_url: nextSettings.group_avatar_url ?? nextSettings.team_avatar_url ?? null,
+            group_avatar_url: nextSettings.group_avatar_url ?? null,
+            team_avatar_url: nextSettings.team_avatar_url ?? null,
+          }));
+          await loadAllData(user, ['system_settings', 'chat_settings', 'chat']);
         }}
       />
 

@@ -44,6 +44,13 @@ export interface ChatAvatarSettings {
   team_avatar_url: string | null;
 }
 
+export interface SystemSettings {
+  system_name: string;
+  system_logo_url: string | null;
+  group_avatar_url: string | null;
+  team_avatar_url: string | null;
+}
+
 export interface ProductSeller {
   id: number;
   name: string;

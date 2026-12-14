@@ -5,6 +5,9 @@ import { getUserRoleDisplay, type ChatAvatarSettings, type PublicUser } from '..
 
 export function buildAvatarSrc(avatarUrl: string | null | undefined): string | null {
   if (!avatarUrl) return null;
+  if (avatarUrl.startsWith('/api/system/logo/')) {
+    return avatarUrl;
+  }
   const token = getAuthToken();
   if (!token) return avatarUrl;
   return `${avatarUrl}?token=${encodeURIComponent(token)}`;
@@ -522,23 +525,23 @@ export const AvatarSettingsModal: React.FC<AvatarSettingsModalProps> = ({
   const targetMeta =
     activeTarget === 'group'
       ? {
-          title: 'صورة المجموعة العامة',
-          cropTitle: 'تحديد وقص صورة المجموعة العامة',
+          title: 'صورة المجموعة العامة والنظام',
+          cropTitle: 'تحديد وقص صورة المجموعة والنظام',
           name: 'المجموعة العامة',
-          subtitle: 'تظهر لجميع أعضاء البازار في الدردشة الجماعية',
+          subtitle: 'مربوطة بصورة النظام وتظهر لجميع أعضاء البازار (للإدارة فقط)',
           avatarUrl: chatSettings?.group_avatar_url ?? null,
           isGroup: true,
-          selectLabel: chatSettings?.group_avatar_url ? 'تغيير وتحديد صورة المجموعة' : 'اختيار وتحديد صورة للمجموعة',
+          selectLabel: chatSettings?.group_avatar_url ? 'تغيير صورة المجموعة والنظام' : 'اختيار صورة للمجموعة والنظام',
         }
       : activeTarget === 'team'
         ? {
-            title: 'صورة طاقم البازار',
-            cropTitle: 'تحديد وقص صورة طاقم البازار',
+            title: 'صورة طاقم البازار والنظام',
+            cropTitle: 'تحديد وقص صورة طاقم البازار والنظام',
             name: 'طاقم البازار',
-            subtitle: 'تظهر في رأس قائمة طاقم البازار بالمحادثة',
+            subtitle: 'مربوطة بصورة النظام وتظهر في رأس قائمة طاقم البازار (للإدارة فقط)',
             avatarUrl: chatSettings?.team_avatar_url ?? null,
             isGroup: true,
-            selectLabel: chatSettings?.team_avatar_url ? 'تغيير وتحديد صورة الطاقم' : 'اختيار وتحديد صورة للطاقم',
+            selectLabel: chatSettings?.team_avatar_url ? 'تغيير صورة الطاقم والنظام' : 'اختيار صورة للطاقم والنظام',
           }
         : {
             title: 'صورة الحساب الشخصي',

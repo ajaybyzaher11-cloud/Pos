@@ -19,6 +19,7 @@ import {
   getDbStatus,
   getNextInvoiceNumber,
   getNextProductSku,
+  isPostgres,
   parsePermissions,
   sqlGreatest,
   withTransaction,
@@ -49,7 +50,7 @@ import {
   listReturnRequests,
   toPublicUser,
 } from './queries.ts';
-import type { BestSellersPeriod, LiveNotification, SellerPermissions, UserRole } from '../src/types.ts';
+import type { BestSellersPeriod, LiveNotification, SellerPermissions, SystemSettings, UserRole } from '../src/types.ts';
 
 export interface AuthedRequest extends Request {
   authUser?: {
@@ -186,7 +187,7 @@ const avatarUpload = multer({
 });
 
 async function saveUploadedFileToDb(
-  scope: 'avatar' | 'chat',
+  scope: 'avatar' | 'chat' | 'system_logo',
   fileKey: string,
   mimeType: string,
   originalName: string,
@@ -208,10 +209,11 @@ async function saveUploadedFileToDb(
 }
 
 async function removeAvatarFile(avatarUrl: string | null | undefined): Promise<void> {
-  if (!avatarUrl || !avatarUrl.startsWith('/api/avatars/')) return;
+  if (!avatarUrl) return;
+  if (!avatarUrl.startsWith('/api/avatars/') && !avatarUrl.startsWith('/api/system/logo/')) return;
   const safeKey = path.basename(avatarUrl);
   if (!safeKey || safeKey === '.' || safeKey === '..') return;
-  await dbRun("DELETE FROM stored_files WHERE file_key = ? AND scope = 'avatar'", [safeKey]);
+  await dbRun("DELETE FROM stored_files WHERE file_key = ? AND scope IN ('avatar', 'system_logo')", [safeKey]);
   const baseDir = path.resolve(getAvatarsDir());
   const fullPath = path.resolve(baseDir, safeKey);
   if (fullPath.startsWith(baseDir + path.sep) && fs.existsSync(fullPath)) {
@@ -222,6 +224,8 @@ async function removeAvatarFile(avatarUrl: string | null | undefined): Promise<v
     }
   }
 }
+
+const DEFAULT_SYSTEM_NAME = 'بازار كليوباترا';
 
 async function getAppSetting(key: string): Promise<string | null> {
   const row = await dbGet<{ value?: string }>('SELECT value FROM app_settings WHERE key = ?', [key]);
@@ -242,10 +246,25 @@ async function setAppSetting(key: string, value: string | null): Promise<void> {
   );
 }
 
-async function getChatAvatarSettings(): Promise<{ group_avatar_url: string | null; team_avatar_url: string | null }> {
+async function getSystemSettings(): Promise<SystemSettings> {
+  const rawName = (await getAppSetting('system_name'))?.trim() || '';
+  const systemLogo = await getAppSetting('system_logo_url');
+  const groupAvatar = (await getAppSetting('group_avatar_url')) ?? systemLogo ?? null;
+  const teamAvatar = (await getAppSetting('team_avatar_url')) ?? systemLogo ?? null;
+  const resolvedLogo = systemLogo ?? groupAvatar ?? null;
   return {
-    group_avatar_url: await getAppSetting('group_avatar_url'),
-    team_avatar_url: await getAppSetting('team_avatar_url'),
+    system_name: rawName || DEFAULT_SYSTEM_NAME,
+    system_logo_url: resolvedLogo,
+    group_avatar_url: groupAvatar ?? resolvedLogo,
+    team_avatar_url: teamAvatar ?? resolvedLogo,
+  };
+}
+
+async function getChatAvatarSettings(): Promise<{ group_avatar_url: string | null; team_avatar_url: string | null }> {
+  const sys = await getSystemSettings();
+  return {
+    group_avatar_url: sys.group_avatar_url,
+    team_avatar_url: sys.team_avatar_url,
   };
 }
 
@@ -271,7 +290,11 @@ async function dispatchWebPush(
   const matching = subs.filter((s) => filterFn({ userId: s.user_id, role: s.role }));
   if (matching.length === 0) return { sent: 0, total: 0 };
 
-  const payloadStr = JSON.stringify(notification);
+  const systemLogo = await getAppSetting('system_logo_url');
+  const payloadStr = JSON.stringify({
+    ...notification,
+    icon: systemLogo || '/pwa-192x192.png',
+  });
   let sent = 0;
 
   await Promise.allSettled(
@@ -301,14 +324,15 @@ async function dispatchWebPush(
   return { sent, total: matching.length };
 }
 
-function sendNotification(
+async function sendNotification(
   notification: LiveNotification,
   filterFn: (meta: RealtimeClientMeta) => boolean
-): void {
+): Promise<void> {
   realtimeHooks.sendWsNotification?.(notification, filterFn);
-  void dispatchWebPush(notification, filterFn).catch(() => {
-    // ignore push delivery failures
-  });
+  await Promise.race([
+    dispatchWebPush(notification, filterFn).catch(() => ({ sent: 0, total: 0 })),
+    new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+  ]);
 }
 
 const requireAuth = asyncHandler(async (req: AuthedRequest, res: Response, next: NextFunction) => {
@@ -406,7 +430,7 @@ export function createExpressApp(): express.Express {
   app.use(
     '/api',
     asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
-      if (req.path === '/health' || req.path === '/auth/bootstrap-status') {
+      if (req.path === '/health' || req.path === '/auth/bootstrap-status' || req.path === '/system/settings') {
         next();
         return;
       }
@@ -1033,7 +1057,7 @@ export function createExpressApp(): express.Express {
       });
 
       if (Math.floor(stockQty) <= Math.floor(lowStockAlert)) {
-        sendNotification(
+        await sendNotification(
           {
             id: `active-low-${productId}`,
             kind: 'LOW_STOCK',
@@ -1116,7 +1140,7 @@ export function createExpressApp(): express.Express {
       );
 
       if (stockQty <= lowStockAlert) {
-        sendNotification(
+        await sendNotification(
           {
             id: `active-low-${productId}`,
             kind: 'LOW_STOCK',
@@ -1303,7 +1327,7 @@ export function createExpressApp(): express.Express {
 
       for (const item of validatedItems) {
         if (item.newStock <= item.lowStockAlert) {
-          sendNotification(
+          await sendNotification(
             {
               id: `active-low-${item.productId}`,
               kind: 'LOW_STOCK',
@@ -1332,7 +1356,7 @@ export function createExpressApp(): express.Express {
         refId: invoiceId,
         createdAt: now,
       });
-      sendNotification(saleNotif, (m) => m.userId !== actor.id);
+      await sendNotification(saleNotif, (m) => m.userId !== actor.id);
 
       broadcastSync(['invoices', 'products', 'dashboard', 'stocktaking', 'reports', 'alerts']);
       const createdInvoice = (await listInvoices(actor.role, actor.id)).find((inv) => inv.id === invoiceId) ?? null;
@@ -1433,7 +1457,7 @@ export function createExpressApp(): express.Express {
         refId: returnId,
         createdAt: now,
       });
-      sendNotification(retReqNotif, (m) => m.userId !== actor.id);
+      await sendNotification(retReqNotif, (m) => m.userId !== actor.id);
 
       broadcastSync(['returns', 'dashboard', 'alerts']);
       res.status(201).json({ id: returnId, status: initialStatus });
@@ -1488,7 +1512,7 @@ export function createExpressApp(): express.Express {
         refId: reqId,
         createdAt: now,
       });
-      sendNotification(retAppNotif, (m) => m.userId !== actor.id);
+      await sendNotification(retAppNotif, (m) => m.userId !== actor.id);
 
       broadcastSync(['returns', 'dashboard', 'alerts']);
       res.json({ status: 'APPROVED' });
@@ -1542,7 +1566,7 @@ export function createExpressApp(): express.Express {
         refId: reqId,
         createdAt: now,
       });
-      sendNotification(retRejNotif, (m) => m.userId !== actor.id);
+      await sendNotification(retRejNotif, (m) => m.userId !== actor.id);
 
       broadcastSync(['returns', 'dashboard', 'alerts']);
       res.json({ status: 'REJECTED' });
@@ -1623,7 +1647,7 @@ export function createExpressApp(): express.Express {
         refId: reqId,
         createdAt: now,
       });
-      sendNotification(retDoneNotif, (m) => m.userId !== actor.id);
+      await sendNotification(retDoneNotif, (m) => m.userId !== actor.id);
 
       broadcastSync(['returns', 'invoices', 'products', 'dashboard', 'stocktaking', 'reports', 'alerts']);
       res.json({ status: 'COMPLETED' });
@@ -1701,7 +1725,7 @@ export function createExpressApp(): express.Express {
       });
 
       if (newStock <= Number(product.low_stock_alert)) {
-        sendNotification(
+        await sendNotification(
           {
             id: `active-low-${product.id}`,
             kind: 'LOW_STOCK',
@@ -1723,7 +1747,7 @@ export function createExpressApp(): express.Express {
         refId: damageLogId,
         createdAt: now,
       });
-      sendNotification(dmgNotif, (m) => m.userId !== actor.id);
+      await sendNotification(dmgNotif, (m) => m.userId !== actor.id);
 
       broadcastSync(['damage', 'products', 'dashboard', 'stocktaking', 'alerts']);
       res.status(201).json({ recorded: true, id: damageLogId });
@@ -2140,7 +2164,7 @@ export function createExpressApp(): express.Express {
           refId: noteId,
           createdAt: now,
         });
-        sendNotification(noteNotif, (m) => m.role === 'SUPER_ADMIN' || m.role === 'ADMIN');
+        await sendNotification(noteNotif, (m) => m.role === 'SUPER_ADMIN' || m.role === 'ADMIN');
       } else {
         const noteNotif = await insertActivityNotification({
           kind: 'NOTE',
@@ -2152,7 +2176,7 @@ export function createExpressApp(): express.Express {
           refId: noteId,
           createdAt: now,
         });
-        sendNotification(
+        await sendNotification(
           noteNotif,
           (m) => (targetUserId !== null ? m.userId === targetUserId : m.userId !== actor.id)
         );
@@ -2417,7 +2441,7 @@ export function createExpressApp(): express.Express {
           ? '📷 أرسل صورة جديدة'
           : `📎 أرسل ملفاً: ${attachmentName ?? 'مرفق'}`;
 
-      sendNotification(
+      await sendNotification(
         {
           id: `active-chat-${chatId}`,
           kind: 'CHAT',
@@ -2490,16 +2514,28 @@ export function createExpressApp(): express.Express {
       };
       const ext = extMap[req.file.mimetype] || '.jpg';
       const fileKey = `${crypto.randomUUID()}${ext}`;
-      const origName = decodeOriginalFilename(req.file.originalname || `chat-avatar${ext}`);
-      await saveUploadedFileToDb('avatar', fileKey, req.file.mimetype, origName, req.file.buffer);
+      const origName = decodeOriginalFilename(req.file.originalname || `system-logo${ext}`);
+      await saveUploadedFileToDb('system_logo', fileKey, req.file.mimetype, origName, req.file.buffer);
 
-      const settingKey = rawKind === 'group' ? 'group_avatar_url' : 'team_avatar_url';
-      const oldUrl = await getAppSetting(settingKey);
-      const nextUrl = `/api/avatars/${fileKey}`;
-      await setAppSetting(settingKey, nextUrl);
-      await removeAvatarFile(oldUrl);
+      const oldUrls = new Set(
+        [
+          await getAppSetting('system_logo_url'),
+          await getAppSetting('group_avatar_url'),
+          await getAppSetting('team_avatar_url'),
+        ].filter((u): u is string => Boolean(u))
+      );
 
-      broadcastSync(['chat_settings', 'chat']);
+      const nextUrl = `/api/system/logo/${fileKey}`;
+      await setAppSetting('system_logo_url', nextUrl);
+      await setAppSetting('group_avatar_url', nextUrl);
+      await setAppSetting('team_avatar_url', nextUrl);
+      for (const oldUrl of oldUrls) {
+        if (oldUrl !== nextUrl) {
+          await removeAvatarFile(oldUrl);
+        }
+      }
+
+      broadcastSync(['system_settings', 'chat_settings', 'chat']);
       res.json(await getChatAvatarSettings());
     })
   );
@@ -2515,13 +2551,285 @@ export function createExpressApp(): express.Express {
         return;
       }
 
-      const settingKey = rawKind === 'group' ? 'group_avatar_url' : 'team_avatar_url';
-      const oldUrl = await getAppSetting(settingKey);
-      await removeAvatarFile(oldUrl);
-      await setAppSetting(settingKey, null);
+      const oldUrls = new Set(
+        [
+          await getAppSetting('system_logo_url'),
+          await getAppSetting('group_avatar_url'),
+          await getAppSetting('team_avatar_url'),
+        ].filter((u): u is string => Boolean(u))
+      );
 
-      broadcastSync(['chat_settings', 'chat']);
+      for (const oldUrl of oldUrls) {
+        await removeAvatarFile(oldUrl);
+      }
+      await setAppSetting('system_logo_url', null);
+      await setAppSetting('group_avatar_url', null);
+      await setAppSetting('team_avatar_url', null);
+
+      broadcastSync(['system_settings', 'chat_settings', 'chat']);
       res.json(await getChatAvatarSettings());
+    })
+  );
+
+  // ---------- System Branding Settings & Factory Reset (Admin Only) ----------
+
+  app.get(
+    '/api/system/settings',
+    asyncHandler(async (_req: Request, res: Response) => {
+      if (!getDbStatus().persistent) {
+        res.json({
+          system_name: DEFAULT_SYSTEM_NAME,
+          system_logo_url: null,
+          group_avatar_url: null,
+          team_avatar_url: null,
+        } satisfies SystemSettings);
+        return;
+      }
+      await ensureDbReady();
+      res.json(await getSystemSettings());
+    })
+  );
+
+  app.get(
+    '/api/system/logo/:fileKey',
+    asyncHandler(async (req: Request, res: Response) => {
+      const safeKey = path.basename(String(req.params.fileKey || ''));
+      if (!safeKey || safeKey === '.' || safeKey === '..') {
+        res.status(400).json({ error: 'معرف الشعار غير صالح' });
+        return;
+      }
+
+      const dbFile = await dbGet<{ mime_type: string; data_base64: string }>(
+        "SELECT mime_type, data_base64 FROM stored_files WHERE file_key = ? AND scope = 'system_logo'",
+        [safeKey]
+      );
+      if (dbFile) {
+        const buf = Buffer.from(dbFile.data_base64, 'base64');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.setHeader('Content-Type', dbFile.mime_type || 'image/png');
+        res.send(buf);
+        return;
+      }
+
+      res.status(404).json({ error: 'شعار النظام غير موجود' });
+    })
+  );
+
+  app.patch(
+    '/api/system/settings',
+    requireAuth,
+    requireAdmin,
+    asyncHandler(async (req: AuthedRequest, res: Response) => {
+      const nextName = String(req.body?.system_name ?? '').trim();
+      if (nextName.length < 2 || nextName.length > 80) {
+        res.status(400).json({ error: 'يرجى إدخال اسم النظام بين حرفين و80 حرفاً' });
+        return;
+      }
+      await setAppSetting('system_name', nextName);
+      broadcastSync(['system_settings', 'chat_settings', 'chat']);
+      res.json(await getSystemSettings());
+    })
+  );
+
+  app.post(
+    '/api/system/settings/logo',
+    requireAuth,
+    requireAdmin,
+    (req: AuthedRequest, res: Response, next: NextFunction) => {
+      avatarUpload.single('logo')(req, res, (err: unknown) => {
+        if (err) {
+          const errCode = typeof err === 'object' && err !== null && 'code' in err ? (err as { code?: string }).code : '';
+          const errMsg = err instanceof Error ? err.message : '';
+          if (errCode === 'LIMIT_FILE_SIZE') {
+            res.status(400).json({ error: 'حجم صورة الشعار يتجاوز الحد الأقصى (5 ميجابايت)' });
+            return;
+          }
+          if (errMsg === 'INVALID_AVATAR_TYPE') {
+            res.status(400).json({ error: 'يرجى اختيار صورة بصيغة JPG أو PNG أو WebP أو GIF فقط' });
+            return;
+          }
+          res.status(400).json({ error: 'تعذر رفع شعار النظام، يرجى المحاولة مرة أخرى' });
+          return;
+        }
+        next();
+      });
+    },
+    asyncHandler(async (req: AuthedRequest, res: Response) => {
+      if (!req.file) {
+        res.status(400).json({ error: 'يرجى اختيار صورة للشعار أولاً' });
+        return;
+      }
+
+      const extMap: Record<string, string> = {
+        'image/jpeg': '.jpg',
+        'image/png': '.png',
+        'image/webp': '.webp',
+        'image/gif': '.gif',
+      };
+      const ext = extMap[req.file.mimetype] || '.jpg';
+      const fileKey = `${crypto.randomUUID()}${ext}`;
+      const origName = decodeOriginalFilename(req.file.originalname || `system-logo${ext}`);
+      await saveUploadedFileToDb('system_logo', fileKey, req.file.mimetype, origName, req.file.buffer);
+
+      const oldUrls = new Set(
+        [
+          await getAppSetting('system_logo_url'),
+          await getAppSetting('group_avatar_url'),
+          await getAppSetting('team_avatar_url'),
+        ].filter((u): u is string => Boolean(u))
+      );
+
+      const nextUrl = `/api/system/logo/${fileKey}`;
+      await setAppSetting('system_logo_url', nextUrl);
+      await setAppSetting('group_avatar_url', nextUrl);
+      await setAppSetting('team_avatar_url', nextUrl);
+      for (const oldUrl of oldUrls) {
+        if (oldUrl !== nextUrl) {
+          await removeAvatarFile(oldUrl);
+        }
+      }
+
+      broadcastSync(['system_settings', 'chat_settings', 'chat']);
+      res.json(await getSystemSettings());
+    })
+  );
+
+  app.delete(
+    '/api/system/settings/logo',
+    requireAuth,
+    requireAdmin,
+    asyncHandler(async (_req: AuthedRequest, res: Response) => {
+      const oldUrls = new Set(
+        [
+          await getAppSetting('system_logo_url'),
+          await getAppSetting('group_avatar_url'),
+          await getAppSetting('team_avatar_url'),
+        ].filter((u): u is string => Boolean(u))
+      );
+      for (const oldUrl of oldUrls) {
+        await removeAvatarFile(oldUrl);
+      }
+      await setAppSetting('system_logo_url', null);
+      await setAppSetting('group_avatar_url', null);
+      await setAppSetting('team_avatar_url', null);
+
+      broadcastSync(['system_settings', 'chat_settings', 'chat']);
+      res.json(await getSystemSettings());
+    })
+  );
+
+  app.post(
+    '/api/system/factory-reset',
+    requireAuth,
+    requireAdmin,
+    asyncHandler(async (req: AuthedRequest, res: Response) => {
+      const actor = req.authUser!;
+      const password = String(req.body?.password ?? '');
+      const confirmReset = req.body?.confirm_reset === true;
+
+      if (!confirmReset) {
+        res.status(400).json({ error: 'يرجى تأكيد عملية إعادة ضبط النظام بالكامل أولاً' });
+        return;
+      }
+      if (!password) {
+        res.status(400).json({ error: 'يرجى إدخال كلمة مرور حسابك لتأكيد إعادة ضبط النظام' });
+        return;
+      }
+
+      const dbUser = await getUserById(actor.id);
+      if (!dbUser || !verifyPassword(password, dbUser.password_hash)) {
+        res.status(403).json({ error: 'كلمة المرور غير صحيحة، تعذر تنفيذ تصفير النظام' });
+        return;
+      }
+
+      const userRows = await dbAll<{ id: number }>('SELECT id FROM users');
+      const now = new Date().toISOString();
+
+      await withTransaction(async (tx) => {
+        if (isPostgres()) {
+          await tx.exec(
+            `TRUNCATE TABLE
+              activity_notifications,
+              user_notification_cursors,
+              chat_reads,
+              chat_messages,
+              note_reads,
+              notes,
+              damage_reads,
+              damage_logs,
+              return_requests,
+              invoice_items,
+              invoices,
+              stocktaking_counts,
+              supplier_orders,
+              suppliers,
+              products,
+              categories,
+              currency_exchange_rates,
+              bazaar_expenses,
+              push_subscriptions,
+              stored_files,
+              users
+            RESTART IDENTITY CASCADE`
+          );
+        } else {
+          const sqliteTables = [
+            'activity_notifications',
+            'user_notification_cursors',
+            'chat_reads',
+            'chat_messages',
+            'note_reads',
+            'notes',
+            'damage_reads',
+            'damage_logs',
+            'return_requests',
+            'invoice_items',
+            'invoices',
+            'stocktaking_counts',
+            'supplier_orders',
+            'suppliers',
+            'products',
+            'categories',
+            'currency_exchange_rates',
+            'bazaar_expenses',
+            'push_subscriptions',
+            'stored_files',
+            'users',
+          ];
+          for (const tbl of sqliteTables) {
+            await tx.run(`DELETE FROM ${tbl}`);
+          }
+          await tx.run('DELETE FROM sqlite_sequence');
+        }
+
+        await tx.run(
+          "DELETE FROM app_settings WHERE key IN ('system_name', 'system_logo_url', 'group_avatar_url', 'team_avatar_url')"
+        );
+        await tx.run('INSERT INTO categories (name, created_at) VALUES (?, ?) ON CONFLICT(name) DO NOTHING', ['عام', now]);
+      });
+
+      for (const dirPath of [getAvatarsDir(), getChatUploadsDir()]) {
+        const baseDir = path.resolve(dirPath);
+        if (fs.existsSync(baseDir)) {
+          for (const entry of fs.readdirSync(baseDir)) {
+            const fullPath = path.resolve(baseDir, entry);
+            if (fullPath.startsWith(baseDir + path.sep)) {
+              try {
+                fs.rmSync(fullPath, { recursive: true, force: true });
+              } catch {
+                // ignore
+              }
+            }
+          }
+        }
+      }
+
+      for (const row of userRows) {
+        realtimeHooks.disconnectUser?.(Number(row.id));
+      }
+
+      res.json({ reset: true, needsBootstrap: true });
     })
   );
 
@@ -2800,11 +3108,12 @@ export function createExpressApp(): express.Express {
     requireAuth,
     asyncHandler(async (req: AuthedRequest, res: Response) => {
       const actor = req.authUser!;
+      const sys = await getSystemSettings();
       const now = new Date().toISOString();
       const testNotif: LiveNotification = {
         id: `test-push-${actor.id}-${Date.now()}`,
         kind: 'NOTE',
-        title: 'إشعار تجريبي — بازار كليوباترا',
+        title: `إشعار تجريبي — ${sys.system_name}`,
         message: `تم ربط إشعارات الهاتف والجهاز بنجاح لحساب ${actor.name}.`,
         created_at: now,
       };

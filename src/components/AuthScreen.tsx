@@ -9,6 +9,8 @@ interface AuthScreenProps {
   persistentDbConfigured?: boolean;
   bootstrapError?: string | null;
   sessionNotice?: string | null;
+  systemName?: string;
+  systemLogoUrl?: string | null;
   onRetryStatus?: () => Promise<void>;
   onAuthenticated: (user: PublicUser, token: string) => void;
 }
@@ -18,6 +20,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   persistentDbConfigured = true,
   bootstrapError,
   sessionNotice,
+  systemName,
+  systemLogoUrl,
   onRetryStatus,
   onAuthenticated,
 }) => {
@@ -64,17 +68,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       <div className="w-full max-w-md bg-white border border-[#E5E1D8] rounded-xl overflow-hidden">
         <div className="bg-[#132238] px-6 py-7 text-white">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-lg bg-[#C89B3C]/20 border border-[#C89B3C]/40 flex items-center justify-center text-[#E5BD67]">
+            <div className="w-11 h-11 rounded-lg bg-[#C89B3C]/20 border border-[#C89B3C]/40 flex items-center justify-center text-[#E5BD67] overflow-hidden shrink-0">
               {!persistentDbConfigured ? (
                 <Database className="w-6 h-6" />
+              ) : systemLogoUrl ? (
+                <img
+                  src={systemLogoUrl}
+                  alt={systemName || 'بازار كليوباترا'}
+                  className="w-full h-full object-cover"
+                />
               ) : needsBootstrap ? (
                 <ShieldCheck className="w-6 h-6" />
               ) : (
                 <Store className="w-6 h-6" />
               )}
             </div>
-            <div>
-              <h1 className="text-xl font-bold tracking-tight">بازار كليوباترا</h1>
+            <div className="min-w-0">
+              <h1 className="text-xl font-bold tracking-tight truncate">{systemName || 'بازار كليوباترا'}</h1>
               <p className="text-xs text-slate-300 mt-0.5">نظام إدارة المبيعات والمخزون</p>
             </div>
           </div>

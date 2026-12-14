@@ -34,17 +34,14 @@ async function getReadyRegistration(): Promise<ServiceWorkerRegistration | null>
   }
   try {
     const existing = await navigator.serviceWorker.getRegistration();
-    if (!existing) {
-      return null;
-    }
-    if (existing.active) {
+    if (existing?.active) {
       return existing;
     }
     const readyWithTimeout = await Promise.race<ServiceWorkerRegistration | null>([
       navigator.serviceWorker.ready,
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
     ]);
-    return readyWithTimeout ?? existing;
+    return readyWithTimeout ?? existing ?? null;
   } catch {
     return null;
   }
@@ -144,7 +141,7 @@ export async function requestAndSubscribePush(): Promise<{
     if (permission === 'default') {
       permission = await Promise.race<NotificationPermission>([
         Notification.requestPermission(),
-        new Promise<NotificationPermission>((resolve) => setTimeout(() => resolve(Notification.permission), 4000)),
+        new Promise<NotificationPermission>((resolve) => setTimeout(() => resolve(Notification.permission), 5000)),
       ]);
     }
   } catch {
@@ -157,17 +154,23 @@ export async function requestAndSubscribePush(): Promise<{
       permission,
       reason:
         permission === 'denied'
-          ? 'المتصفح يمنع إشعارات النظام هنا؛ تم تفعيل التنبيهات المنبثقة والصوت داخل التطبيق.'
-          : 'تم تفعيل التنبيهات المنبثقة والصوت داخل التطبيق.',
+          ? 'تم حظر إشعارات النظام من إعدادات المتصفح؛ فعّل إذن الإشعارات من أيقونة القفل بجانب العنوان ليظهر الإشعار على الشاشة بصوت الجهاز.'
+          : 'يرجى السماح بإذن الإشعارات عند الطلب حتى تظهر على شاشة الهاتف بصوت الجهاز الأصلي.',
     };
   }
 
   return syncPushSubscription();
 }
 
+export interface OsNotificationBranding {
+  systemName?: string;
+  systemLogoUrl?: string | null;
+}
+
 export async function showOsNotification(
   notif: LiveNotification,
-  overrideMode?: NotificationSoundMode
+  overrideMode?: NotificationSoundMode,
+  branding?: OsNotificationBranding
 ): Promise<boolean> {
   const mode = overrideMode ?? getNotificationSoundMode();
   if (shownOsTags.has(notif.id)) return true;
@@ -180,7 +183,6 @@ export async function showOsNotification(
 
   const hasOsNotificationSupport =
     typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted';
-  const isForeground = typeof document !== 'undefined' && document.visibilityState === 'visible';
 
   let inAppSoundPlayed = false;
   if (mode === 'custom') {
@@ -193,9 +195,9 @@ export async function showOsNotification(
     playBuiltInNotifChime();
     inAppSoundPlayed = true;
   } else if (mode === 'device') {
-    // When OS notifications are granted and the tab is backgrounded, let the device's real native notification sound play.
-    // While actively visible in foreground (or when OS notifications are unavailable), play the crisp smartphone chime.
-    if (!hasOsNotificationSupport || isForeground) {
+    // Only use fallback chime if native OS notifications are NOT permitted/supported.
+    // Otherwise let the operating system display the heads-up banner and play the real device notification sound!
+    if (!hasOsNotificationSupport) {
       playBuiltInNotifChime();
       inAppSoundPlayed = true;
     }
@@ -205,18 +207,21 @@ export async function showOsNotification(
     return false;
   }
 
-  const shouldMuteOsBanner = mode === 'muted' || inAppSoundPlayed;
+  // Keep native OS sound enabled whenever mode === 'device' (silent: false),
+  // and still show the OS banner (silent: true) when an in-app custom/builtin sound already played or muted.
+  const shouldMuteOsBanner = mode !== 'device' || inAppSoundPlayed;
+  const resolvedIcon = branding?.systemLogoUrl || '/pwa-192x192.png';
 
   const options: NotificationOptions & { renotify?: boolean; vibrate?: number[]; silent?: boolean } = {
     body: notif.message,
-    icon: '/pwa-192x192.png',
+    icon: resolvedIcon,
     badge: '/pwa-192x192.png',
     tag: notif.id,
-    renotify: false,
+    renotify: true,
     silent: shouldMuteOsBanner,
     dir: 'rtl',
     lang: 'ar',
-    vibrate: mode === 'muted' ? undefined : [180, 90, 180],
+    vibrate: mode === 'muted' ? undefined : [200, 100, 200],
     data: notif,
   };
 
@@ -246,16 +251,25 @@ export async function showOsNotification(
   }
 }
 
-export async function sendTestOsNotification(): Promise<{ sentViaPush: boolean; shownLocally: boolean }> {
+export async function sendTestOsNotification(
+  branding?: OsNotificationBranding
+): Promise<{ sentViaPush: boolean; shownLocally: boolean; permission: NotificationPermission | 'unsupported' }> {
+  let permission = getNotificationPermissionState();
+  if (permission === 'default') {
+    const subRes = await requestAndSubscribePush();
+    permission = subRes.permission;
+  }
+
+  const brandName = branding?.systemName?.trim() || 'بازار كليوباترا';
   const testNotif: LiveNotification = {
     id: `local-test-${Date.now()}`,
     kind: 'NOTE',
-    title: 'إشعار تجريبي — بازار كليوباترا',
-    message: 'الإشعارات والصوت مفعّلان ويعملان بنجاح على هذا الجهاز.',
+    title: `إشعار تجريبي — ${brandName}`,
+    message: 'تم إظهار الإشعار على الشاشة باستخدام صوت إشعارات الجهاز بنجاح.',
     created_at: new Date().toISOString(),
   };
 
-  const shownLocally = await showOsNotification(testNotif);
+  const shownLocally = await showOsNotification(testNotif, undefined, branding);
 
   let sentViaPush = false;
   if (!shownLocally) {
@@ -269,5 +283,5 @@ export async function sendTestOsNotification(): Promise<{ sentViaPush: boolean; 
     }
   }
 
-  return { sentViaPush, shownLocally };
+  return { sentViaPush, shownLocally, permission };
 }

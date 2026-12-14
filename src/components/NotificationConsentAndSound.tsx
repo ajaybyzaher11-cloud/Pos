@@ -36,9 +36,9 @@ export const NotificationConsentModal: React.FC<NotificationConsentModalProps> =
         </div>
 
         <div className="space-y-1.5">
-          <h3 className="text-sm font-bold text-[#132238]">هل تريد استلام الإشعارات؟</h3>
+          <h3 className="text-sm font-bold text-[#132238]">تفعيل إشعارات الشاشة وصوت الجهاز</h3>
           <p className="text-xs text-slate-600 leading-relaxed">
-            تصلك إشعارات الدردشة والملاحظات وعمليات البيع والهالك وطلبات الاسترجاع فوراً مع صوت تنبيهات جهازك.
+            تصلك إشعارات المبيعات والمرتجعات والهالك والملاحظات والدردشة مباشرة على شاشة الهاتف وبصوت إشعارات جهازك الأصلي.
           </p>
         </div>
 

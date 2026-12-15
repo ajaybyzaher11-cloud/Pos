@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { clearPwaStoredSession } from '../api.ts';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
@@ -27,6 +28,7 @@ export function usePWAInstall() {
       setDeferredPrompt(e as BeforeInstallPromptEvent);
     };
     const onInstalled = () => {
+      clearPwaStoredSession();
       setIsInstalled(true);
       setDeferredPrompt(null);
       setShowIOSGuide(false);
@@ -45,6 +47,7 @@ export function usePWAInstall() {
       await deferredPrompt.prompt();
       const { outcome } = await deferredPrompt.userChoice;
       if (outcome === 'accepted') {
+        clearPwaStoredSession();
         setDeferredPrompt(null);
       }
       return;

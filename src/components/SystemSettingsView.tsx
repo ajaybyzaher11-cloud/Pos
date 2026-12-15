@@ -54,6 +54,30 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     setSystemName(systemSettings.system_name || 'بازار كليوباترا');
   }, [systemSettings.system_name]);
 
+  const autoBadgeSyncRef = useRef<string | null>(null);
+  useEffect(() => {
+    const logoUrl = systemSettings.system_logo_url;
+    if (!logoUrl || systemSettings.system_logo_badge_url) return;
+    if (autoBadgeSyncRef.current === logoUrl) return;
+    autoBadgeSyncRef.current = logoUrl;
+    void (async () => {
+      try {
+        const badgeBlob = await buildBadgeBlobFromUrl(logoUrl);
+        if (!badgeBlob) return;
+        const fd = new FormData();
+        fd.append('logo_badge', badgeBlob, 'system-logo-badge.png');
+        fd.append('for_logo_url', logoUrl);
+        const updated = await apiFetch<SystemSettings>('/api/system/settings/logo-badge', {
+          method: 'POST',
+          body: fd,
+        });
+        await onSettingsUpdated(updated);
+      } catch {
+        // ignore silent background sync failure
+      }
+    })();
+  }, [systemSettings.system_logo_url, systemSettings.system_logo_badge_url, onSettingsUpdated]);
+
   const [savingName, setSavingName] = useState(false);
   const [busyTarget, setBusyTarget] = useState<BrandingTarget | null>(null);
   const [syncLogoWithGroups, setSyncLogoWithGroups] = useState(true);

@@ -22,7 +22,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { apiFetch, formatMoney, getAuthToken, setAuthToken, setUnauthorizedHandler } from './api.ts';
+import {
+  apiFetch,
+  formatMoney,
+  getAuthToken,
+  isStandaloneApp,
+  setAuthToken,
+  setUnauthorizedHandler,
+} from './api.ts';
 import { AuthScreen } from './components/AuthScreen.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
 import { InventoryView } from './components/InventoryView.tsx';
@@ -1237,19 +1244,27 @@ export default function App() {
       setUserNotifChoiceState(null);
       return;
     }
+    const perm = getNotificationPermissionState();
     const existingChoice = getUserNotifChoice(user.id);
-    if (existingChoice === null && getNotificationPermissionState() === 'granted') {
-      setUserNotifChoice(user.id, 'accepted');
-      setUserNotifChoiceState('accepted');
-      setNotifConsentOpen(false);
+    setUserNotifChoiceState(existingChoice);
+
+    if (existingChoice === null) {
+      if (!isStandaloneApp() && perm === 'granted') {
+        setUserNotifChoice(user.id, 'accepted');
+        setUserNotifChoiceState('accepted');
+        setNotifConsentOpen(false);
+      } else {
+        setNotifConsentOpen(true);
+      }
       return;
     }
-    setUserNotifChoiceState(existingChoice);
-    if (existingChoice === null) {
+
+    if (existingChoice === 'accepted' && perm === 'default') {
       setNotifConsentOpen(true);
-    } else {
-      setNotifConsentOpen(false);
+      return;
     }
+
+    setNotifConsentOpen(false);
   }, [user]);
 
   useEffect(() => {
@@ -1315,6 +1330,15 @@ export default function App() {
         message: 'ستصلك إشعارات الدردشة والملاحظات والمبيعات والهالك والاسترجاع على شاشة الهاتف وبصوت الجهاز.',
         created_at: new Date().toISOString(),
       };
+      if (isAdmin && systemSettings.system_logo_url && !systemSettings.system_logo_badge_url) {
+        const updated = await ensureAdminBadgeSynced();
+        if (updated?.system_logo_badge_url) {
+          systemBrandingRef.current = {
+            ...systemBrandingRef.current,
+            systemLogoBadgeUrl: updated.system_logo_badge_url,
+          };
+        }
+      }
       if (playConfirmation && user) {
         if (result.subscribed) {
           try {
@@ -1342,6 +1366,7 @@ export default function App() {
         );
       } else {
         setPushStatusMsg(result.reason ?? 'يرجى السماح بإذن الإشعارات من المتصفح ليظهر الإشعار خارج المتصفح.');
+        setNotifOpen(true);
       }
     } finally {
       setEnablingPush(false);

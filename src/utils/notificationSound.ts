@@ -1,3 +1,5 @@
+import { isStandaloneApp } from '../api.ts';
+
 export type NotificationSoundMode = 'device' | 'custom' | 'builtin' | 'muted';
 
 export interface CustomAudioMeta {
@@ -15,7 +17,8 @@ interface StoredCustomAudioRecord {
 
 const SOUND_MODE_KEY = 'cb_notif_sound_mode';
 const CUSTOM_AUDIO_META_KEY = 'cb_notif_custom_audio_meta';
-const CHOICE_PREFIX = 'cb_notif_popup_v3_';
+const CHOICE_PWA_PREFIX = 'cb_notif_choice_pwa_v2_';
+const CHOICE_BROWSER_PREFIX = 'cb_notif_choice_browser_v2_';
 const PRESENTED_PREFIX = 'cb_presented_notifs_v1_';
 
 const IDB_NAME = 'cb_notifications_audio_db';
@@ -130,9 +133,13 @@ export function setNotificationSoundMode(mode: NotificationSoundMode, userId?: n
   }
 }
 
+function getChoiceStorageKey(userId: number): string {
+  return `${isStandaloneApp() ? CHOICE_PWA_PREFIX : CHOICE_BROWSER_PREFIX}${userId}`;
+}
+
 export function getUserNotifChoice(userId: number): 'accepted' | 'declined' | null {
   try {
-    const raw = localStorage.getItem(`${CHOICE_PREFIX}${userId}`);
+    const raw = localStorage.getItem(getChoiceStorageKey(userId));
     if (raw === 'accepted' || raw === 'declined') return raw;
   } catch {
     // ignore
@@ -142,7 +149,7 @@ export function getUserNotifChoice(userId: number): 'accepted' | 'declined' | nu
 
 export function setUserNotifChoice(userId: number, choice: 'accepted' | 'declined'): void {
   try {
-    localStorage.setItem(`${CHOICE_PREFIX}${userId}`, choice);
+    localStorage.setItem(getChoiceStorageKey(userId), choice);
   } catch {
     // ignore
   }

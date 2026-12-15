@@ -2709,7 +2709,7 @@ export function createExpressApp(): express.Express {
         ? [
             {
               src: sys.system_logo_badge_url,
-              sizes: '96x96',
+              sizes: '192x192',
               type: 'image/png',
               purpose: 'monochrome',
             },

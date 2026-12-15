@@ -1,6 +1,6 @@
-const PWA_AUTH_TOKEN_STORAGE_KEY = 'cb_auth_token_pwa';
+const PWA_AUTH_TOKEN_STORAGE_KEY = 'cb_auth_token_pwa_v2';
 const BROWSER_AUTH_TOKEN_STORAGE_KEY = 'cb_auth_token_session';
-const LEGACY_SHARED_TOKEN_KEY = 'cb_auth_token';
+const LEGACY_SHARED_TOKEN_KEYS = ['cb_auth_token', 'cb_auth_token_pwa'];
 
 export function isStandaloneApp(): boolean {
   if (typeof window === 'undefined') return false;
@@ -14,8 +14,49 @@ export function isStandaloneApp(): boolean {
   return false;
 }
 
+function removeLegacyTokenKeys(): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    for (const legacyKey of LEGACY_SHARED_TOKEN_KEYS) {
+      localStorage.removeItem(legacyKey);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function clearPwaStoredSession(): void {
+  try {
+    removeLegacyTokenKeys();
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(PWA_AUTH_TOKEN_STORAGE_KEY);
+      const keysToDelete: string[] = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (
+          key &&
+          (key.startsWith('cb_notif_choice_pwa_') ||
+            key.startsWith('cb_notif_choice_u_') ||
+            key.startsWith('cb_notif_popup_v3_'))
+        ) {
+          keysToDelete.push(key);
+        }
+      }
+      for (const k of keysToDelete) {
+        localStorage.removeItem(k);
+      }
+    }
+    if (isStandaloneApp()) {
+      memoryToken = null;
+    }
+  } catch {
+    // ignore
+  }
+}
+
 function readStoredToken(): string | null {
   try {
+    removeLegacyTokenKeys();
     if (isStandaloneApp()) {
       if (typeof localStorage === 'undefined') return null;
       const raw = localStorage.getItem(PWA_AUTH_TOKEN_STORAGE_KEY);
@@ -35,9 +76,7 @@ let unauthorizedHandler: ((message: string) => void) | null = null;
 export function setAuthToken(token: string | null) {
   memoryToken = token;
   try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.removeItem(LEGACY_SHARED_TOKEN_KEY);
-    }
+    removeLegacyTokenKeys();
     if (isStandaloneApp()) {
       if (typeof localStorage !== 'undefined') {
         if (token) {

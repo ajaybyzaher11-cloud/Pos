@@ -160,8 +160,55 @@ export function extractMonochromeMaskFromPixels(
       threshold = Math.min(210, threshold + 28);
       fgRatio = buildAlphaAtThreshold(threshold);
     }
+
     if (fgRatio < 0.02 || fgRatio > 0.72) {
-      return null;
+      // Stage 3 fallback: Otsu luminance separation (handles textured/bordered/vignette backgrounds)
+      const lumas = new Float32Array(totalPixels);
+      const innerLumas: number[] = [];
+      for (let y = 0; y < sampleSize; y += 1) {
+        for (let x = 0; x < sampleSize; x += 1) {
+          const pIdx = y * sampleSize + x;
+          const idx = pIdx * 4;
+          const luma = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+          lumas[pIdx] = luma;
+          if (x >= innerPad && x < sampleSize - innerPad && y >= innerPad && y < sampleSize - innerPad) {
+            innerLumas.push(luma);
+          }
+        }
+      }
+      const lumaThresh = computeOtsuThreshold(innerLumas);
+      let brightCount = 0;
+      let darkCount = 0;
+      for (let i = 0; i < totalPixels; i += 1) {
+        if (lumas[i] >= lumaThresh) brightCount += 1;
+        else darkCount += 1;
+      }
+      const pickBright = brightCount <= darkCount;
+      let lumaFg = 0;
+      for (let y = 0; y < sampleSize; y += 1) {
+        for (let x = 0; x < sampleSize; x += 1) {
+          const pIdx = y * sampleSize + x;
+          const idx = pIdx * 4;
+          if (x < 3 || x >= sampleSize - 3 || y < 3 || y >= sampleSize - 3) {
+            maskData[idx] = 255;
+            maskData[idx + 1] = 255;
+            maskData[idx + 2] = 255;
+            maskData[idx + 3] = 0;
+            continue;
+          }
+          const delta = pickBright ? lumas[pIdx] - lumaThresh : lumaThresh - lumas[pIdx];
+          const fgAlpha = delta >= 12 ? 255 : delta > -12 ? Math.round(((delta + 12) / 24) * 255) : 0;
+          const finalAlpha = Math.round((fgAlpha * data[idx + 3]) / 255);
+          if (finalAlpha >= 64) lumaFg += 1;
+          maskData[idx] = 255;
+          maskData[idx + 1] = 255;
+          maskData[idx + 2] = 255;
+          maskData[idx + 3] = finalAlpha;
+        }
+      }
+      if (lumaFg / totalPixels < 0.015 || lumaFg / totalPixels > 0.78) {
+        return null;
+      }
     }
   }
 
@@ -221,8 +268,8 @@ export async function extractMonochromeBadgeBlob(img: HTMLImageElement): Promise
   if (!maskCtx) return null;
   maskCtx.putImageData(new ImageData(new Uint8ClampedArray(maskData), sampleSize, sampleSize), 0, 0);
 
-  const badgeSize = 96;
-  const padding = 8;
+  const badgeSize = 192;
+  const padding = 16;
   const maxSpan = badgeSize - padding * 2;
   const cropW = maxX - minX + 1;
   const cropH = maxY - minY + 1;

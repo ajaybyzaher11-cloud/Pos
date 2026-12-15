@@ -211,7 +211,52 @@ async function buildDynamicBadgeFromIconUrl(iconUrl) {
       if (fgRatio > 0.62) {
         fgRatio = fillMask(Math.min(210, threshold + 28));
       }
-      if (fgRatio < 0.02 || fgRatio > 0.72) return undefined;
+      if (fgRatio < 0.02 || fgRatio > 0.72) {
+        const lumas = new Float32Array(totalPixels);
+        const innerLumas = [];
+        for (let y = 0; y < sampleSize; y += 1) {
+          for (let x = 0; x < sampleSize; x += 1) {
+            const pIdx = y * sampleSize + x;
+            const idx = pIdx * 4;
+            const luma = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+            lumas[pIdx] = luma;
+            if (x >= 8 && x < sampleSize - 8 && y >= 8 && y < sampleSize - 8) {
+              innerLumas.push(luma);
+            }
+          }
+        }
+        const lumaThresh = computeOtsuBadgeThreshold(innerLumas);
+        let brightCount = 0;
+        let darkCount = 0;
+        for (let i = 0; i < totalPixels; i += 1) {
+          if (lumas[i] >= lumaThresh) brightCount += 1;
+          else darkCount += 1;
+        }
+        const pickBright = brightCount <= darkCount;
+        let lumaFg = 0;
+        for (let y = 0; y < sampleSize; y += 1) {
+          for (let x = 0; x < sampleSize; x += 1) {
+            const pIdx = y * sampleSize + x;
+            const idx = pIdx * 4;
+            if (x < 3 || x >= sampleSize - 3 || y < 3 || y >= sampleSize - 3) {
+              maskData[idx] = 255;
+              maskData[idx + 1] = 255;
+              maskData[idx + 2] = 255;
+              maskData[idx + 3] = 0;
+              continue;
+            }
+            const delta = pickBright ? lumas[pIdx] - lumaThresh : lumaThresh - lumas[pIdx];
+            const fgAlpha = delta >= 12 ? 255 : delta > -12 ? Math.round(((delta + 12) / 24) * 255) : 0;
+            const finalAlpha = Math.round((fgAlpha * data[idx + 3]) / 255);
+            if (finalAlpha >= 64) lumaFg += 1;
+            maskData[idx] = 255;
+            maskData[idx + 1] = 255;
+            maskData[idx + 2] = 255;
+            maskData[idx + 3] = finalAlpha;
+          }
+        }
+        if (lumaFg / totalPixels < 0.015 || lumaFg / totalPixels > 0.78) return undefined;
+      }
     }
 
     let minX = sampleSize;
@@ -236,8 +281,8 @@ async function buildDynamicBadgeFromIconUrl(iconUrl) {
     if (!maskCtx) return undefined;
     maskCtx.putImageData(new ImageData(maskData, sampleSize, sampleSize), 0, 0);
 
-    const badgeSize = 96;
-    const pad = 8;
+    const badgeSize = 192;
+    const pad = 16;
     const cropW = maxX - minX + 1;
     const cropH = maxY - minY + 1;
     const scale = Math.min((badgeSize - pad * 2) / cropW, (badgeSize - pad * 2) / cropH);

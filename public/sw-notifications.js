@@ -1,7 +1,27 @@
 /* eslint-disable no-restricted-globals */
+const DYNAMIC_BADGE_PATH = '/api/system/dynamic-badge.png';
+const DYNAMIC_BADGE_CACHE_NAME = 'cb-dynamic-badge-v1';
+
 self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
+  }
+});
+
+self.addEventListener('fetch', (event) => {
+  try {
+    const reqUrl = new URL(event.request.url);
+    if (reqUrl.pathname === DYNAMIC_BADGE_PATH) {
+      event.respondWith(
+        caches.open(DYNAMIC_BADGE_CACHE_NAME).then(async (cache) => {
+          const cached = await cache.match(DYNAMIC_BADGE_PATH);
+          if (cached) return cached;
+          return fetch('/notif-badge.png');
+        })
+      );
+    }
+  } catch {
+    // ignore URL parse error
   }
 });
 
@@ -229,12 +249,19 @@ async function buildDynamicBadgeFromIconUrl(iconUrl) {
     outCtx.drawImage(maskCanvas, minX, minY, cropW, cropH, (badgeSize - drawW) / 2, (badgeSize - drawH) / 2, drawW, drawH);
 
     const outBlob = await outCanvas.convertToBlob({ type: 'image/png' });
-    const bytes = new Uint8Array(await outBlob.arrayBuffer());
-    let bin = '';
-    for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
-    const dataUrl = `data:image/png;base64,${btoa(bin)}`;
-    dynamicBadgeCache.set(iconUrl, dataUrl);
-    return dataUrl;
+    const cache = await caches.open(DYNAMIC_BADGE_CACHE_NAME);
+    await cache.put(
+      DYNAMIC_BADGE_PATH,
+      new Response(outBlob, {
+        status: 200,
+        headers: {
+          'Content-Type': 'image/png',
+          'Cache-Control': 'no-store',
+        },
+      })
+    );
+    dynamicBadgeCache.set(iconUrl, DYNAMIC_BADGE_PATH);
+    return DYNAMIC_BADGE_PATH;
   } catch {
     return undefined;
   }

@@ -9,24 +9,28 @@ import { buildBadgeBlobFromUrl } from './logoBadge.ts';
 import type { LiveNotification } from '../types.ts';
 
 const shownOsTags = new Set<string>();
-const dynamicBadgeDataUrlCache = new Map<string, string>();
+const dynamicBadgeReadyIcons = new Set<string>();
+const DYNAMIC_BADGE_PATH = '/api/system/dynamic-badge.png';
+const DYNAMIC_BADGE_CACHE_NAME = 'cb-dynamic-badge-v1';
 
-async function getDynamicBadgeDataUrl(imageUrl: string): Promise<string | undefined> {
-  const existing = dynamicBadgeDataUrlCache.get(imageUrl);
-  if (existing) return existing;
+async function ensureDynamicBadgeUrl(imageUrl: string): Promise<string | undefined> {
+  if (dynamicBadgeReadyIcons.has(imageUrl)) return DYNAMIC_BADGE_PATH;
   try {
     const blob = await buildBadgeBlobFromUrl(imageUrl);
     if (!blob) return undefined;
-    const dataUrl = await new Promise<string | undefined>((resolve) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : undefined);
-      reader.onerror = () => resolve(undefined);
-      reader.readAsDataURL(blob);
-    });
-    if (dataUrl) {
-      dynamicBadgeDataUrlCache.set(imageUrl, dataUrl);
+    if (typeof caches !== 'undefined') {
+      const cache = await caches.open(DYNAMIC_BADGE_CACHE_NAME);
+      await cache.put(
+        DYNAMIC_BADGE_PATH,
+        new Response(blob, {
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' },
+        })
+      );
+      dynamicBadgeReadyIcons.add(imageUrl);
+      return DYNAMIC_BADGE_PATH;
     }
-    return dataUrl;
+    return undefined;
   } catch {
     return undefined;
   }
@@ -303,7 +307,7 @@ export async function showOsNotification(
   const hasCustomLogo = Boolean(branding?.systemLogoUrl);
   const resolvedIcon = branding?.systemLogoUrl || '/pwa-192x192.png';
   const resolvedBadge = hasCustomLogo
-    ? branding?.systemLogoBadgeUrl || (await getDynamicBadgeDataUrl(resolvedIcon))
+    ? branding?.systemLogoBadgeUrl || (await ensureDynamicBadgeUrl(resolvedIcon))
     : '/notif-badge.png';
   const parsedTime = notif.created_at ? Date.parse(notif.created_at) : NaN;
   const timestamp = Number.isFinite(parsedTime) ? parsedTime : Date.now();

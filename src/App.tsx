@@ -330,43 +330,55 @@ export default function App() {
 
   const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'ADMIN';
 
+  const ensureAdminBadgeSynced = useCallback(async (): Promise<SystemSettings | null> => {
+    const logoUrl = systemSettings.system_logo_url;
+    const badgeUrl = systemSettings.system_logo_badge_url;
+    if (!isAdmin || !token || !logoUrl || badgeUrl) return null;
+    try {
+      const badgeBlob = await buildBadgeBlobFromUrl(logoUrl);
+      if (!badgeBlob) return null;
+      const fd = new FormData();
+      fd.append('logo_badge', badgeBlob, 'system-logo-badge.png');
+      fd.append('for_logo_url', logoUrl);
+      const updated = await apiFetch<SystemSettings>('/api/system/settings/logo-badge', {
+        method: 'POST',
+        body: fd,
+      });
+      setSystemSettings(updated);
+      return updated;
+    } catch {
+      return null;
+    }
+  }, [isAdmin, token, systemSettings.system_logo_url, systemSettings.system_logo_badge_url]);
+
   useEffect(() => {
     const logoUrl = systemSettings.system_logo_url;
     const badgeUrl = systemSettings.system_logo_badge_url;
     if (!isAdmin || !token || !logoUrl || badgeUrl) return;
-    const sessionKey = `cb_badge_sync_v2_${logoUrl}`;
+    const sessionKey = `cb_badge_sync_v3_${logoUrl}`;
     try {
       if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(sessionKey)) {
         return;
       }
-      if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.setItem(sessionKey, '1');
-      }
     } catch {
-      // ignore storage failure
+      // ignore
     }
     let cancelled = false;
-    void buildBadgeBlobFromUrl(logoUrl)
-      .then(async (badgeBlob) => {
-        if (cancelled || !badgeBlob) return;
-        const fd = new FormData();
-        fd.append('logo_badge', badgeBlob, 'system-logo-badge.png');
-        fd.append('for_logo_url', logoUrl);
-        const updated = await apiFetch<SystemSettings>('/api/system/settings/logo-badge', {
-          method: 'POST',
-          body: fd,
-        });
-        if (!cancelled) {
-          setSystemSettings(updated);
+    void ensureAdminBadgeSynced().then((updated) => {
+      if (!cancelled && updated?.system_logo_badge_url) {
+        try {
+          if (typeof sessionStorage !== 'undefined') {
+            sessionStorage.setItem(sessionKey, '1');
+          }
+        } catch {
+          // ignore
         }
-      })
-      .catch(() => {
-        // ignore silent background badge sync failure
-      });
+      }
+    });
     return () => {
       cancelled = true;
     };
-  }, [isAdmin, token, systemSettings.system_logo_url, systemSettings.system_logo_badge_url]);
+  }, [isAdmin, token, systemSettings.system_logo_url, systemSettings.system_logo_badge_url, ensureAdminBadgeSynced]);
 
   const presentLiveNotifications = useCallback(
     (incoming: LiveNotification[], currentUser: PublicUser, opts?: { skipSound?: boolean; forceBanner?: boolean }) => {
@@ -1359,6 +1371,15 @@ export default function App() {
         : null
     );
     try {
+      if (isAdmin && systemSettings.system_logo_url && !systemSettings.system_logo_badge_url) {
+        const updated = await ensureAdminBadgeSynced();
+        if (updated?.system_logo_badge_url) {
+          systemBrandingRef.current = {
+            ...systemBrandingRef.current,
+            systemLogoBadgeUrl: updated.system_logo_badge_url,
+          };
+        }
+      }
       const res = await sendTestOsNotification(systemBrandingRef.current, delaySeconds);
       setNotifPermission(res.permission);
       setPushSubscribed(res.subscribed);

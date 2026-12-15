@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../api.ts';
 import type { ChatAvatarSettings, SystemSettings } from '../types.ts';
-import { buildAppIconVariants } from '../utils/logoBadge.ts';
+import { buildAppIconVariants, buildBadgeBlobFromUrl } from '../utils/logoBadge.ts';
 import { ImageCropperModal } from './ImageCropperModal.tsx';
 import { UserAvatar } from './UserAvatar.tsx';
 
@@ -215,6 +215,33 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
     }
   };
 
+  const handleRegenerateBadge = async () => {
+    if (!systemSettings.system_logo_url) return;
+    setBrandingMsg(null);
+    setBrandingError(null);
+    setBusyTarget('logo');
+    try {
+      const badgeBlob = await buildBadgeBlobFromUrl(systemSettings.system_logo_url);
+      if (!badgeBlob) {
+        setBrandingError('تعذر استخلاص رمز أحادي اللون من هذه الصورة؛ جرّب قص الشعار مع خلفية موحدة.');
+        return;
+      }
+      const fd = new FormData();
+      fd.append('logo_badge', badgeBlob, 'system-logo-badge.png');
+      fd.append('for_logo_url', systemSettings.system_logo_url);
+      const updated = await apiFetch<SystemSettings>('/api/system/settings/logo-badge', {
+        method: 'POST',
+        body: fd,
+      });
+      await onSettingsUpdated(updated);
+      setBrandingMsg('تم تحديث شارة شعار التطبيق للإشعارات وشريط الحالة بنجاح.');
+    } catch (err) {
+      setBrandingError(err instanceof Error ? err.message : 'تعذر تحديث شارة الإشعارات');
+    } finally {
+      setBusyTarget(null);
+    }
+  };
+
   const handleExecuteFactoryReset = async (e: React.FormEvent) => {
     e.preventDefault();
     setResetError(null);
@@ -405,8 +432,44 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
               )}
             </div>
 
+            {systemSettings.system_logo_url && (
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-[#E5E1D8] bg-[#FAF8F3] px-3 py-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-full bg-[#132238] flex items-center justify-center shrink-0 overflow-hidden border border-[#C89B3C]/40">
+                    {systemSettings.system_logo_badge_url ? (
+                      <img
+                        src={systemSettings.system_logo_badge_url}
+                        alt="شارة الإشعارات"
+                        className="w-5 h-5 object-contain"
+                      />
+                    ) : (
+                      <Store className="w-4 h-4 text-white/80" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-bold text-[#132238]">
+                      شارة شريط الحالة وأعلى الإشعار
+                    </div>
+                    <div className="text-[10px] text-slate-600 truncate">
+                      {systemSettings.system_logo_badge_url
+                        ? 'مفعّلة ومستخلصة من شعار التطبيق الحالي'
+                        : 'لم تُحفظ الشارة بعد — اضغط تحديث لتجهيزها فوراً'}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={anyBrandingBusy}
+                  onClick={() => void handleRegenerateBadge()}
+                  className="shrink-0 px-2.5 py-1.5 rounded-md border border-[#D8D3C8] bg-white hover:bg-[#F3EFE6] text-[11px] font-bold text-[#132238] disabled:opacity-50 cursor-pointer"
+                >
+                  تحديث الشارة
+                </button>
+              </div>
+            )}
+
             <p className="text-[11px] text-slate-500 bg-[#FAF8F3] border border-[#E5E1D8] rounded-lg px-3 py-2 leading-relaxed">
-              تُحدَّث بيانات التطبيق في المتصفح وملف التثبيت تلقائياً؛ وإذا كان التطبيق مثبتاً مسبقاً على شاشة الهاتف وبقي بالاسم أو الأيقونة القديمة بسبب ذاكرة الهاتف، أزِل الاختصار القديم ثم أعد تثبيته ليظهر بالاسم والشعار الجديدين فوراً.
+              تُحدَّث بيانات التطبيق في المتصفح وملف التثبيت تلقائياً؛ وإذا كان التطبيق مثبتاً مسبقاً على شاشة الهاتف وبقي بالاسم أو الأيقونة القديمة أو شارة شريط الحالة القديمة بسبب ذاكرة الهاتف، أزِل التطبيق المثبت ثم أعد تثبيته بعد ظهور الشارة هنا لتظهر بشعار التطبيق فوراً.
             </p>
           </div>
         </section>

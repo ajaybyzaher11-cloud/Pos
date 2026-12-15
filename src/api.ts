@@ -1,9 +1,28 @@
-const AUTH_TOKEN_STORAGE_KEY = 'cb_auth_token';
+const PWA_AUTH_TOKEN_STORAGE_KEY = 'cb_auth_token_pwa';
+const BROWSER_AUTH_TOKEN_STORAGE_KEY = 'cb_auth_token_session';
+const LEGACY_SHARED_TOKEN_KEY = 'cb_auth_token';
+
+export function isStandaloneApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (window.matchMedia?.('(display-mode: standalone)').matches) return true;
+    if ((window.navigator as { standalone?: boolean }).standalone === true) return true;
+    if (new URLSearchParams(window.location.search).get('source') === 'pwa') return true;
+  } catch {
+    // ignore
+  }
+  return false;
+}
 
 function readStoredToken(): string | null {
   try {
-    if (typeof localStorage === 'undefined') return null;
-    const raw = localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+    if (isStandaloneApp()) {
+      if (typeof localStorage === 'undefined') return null;
+      const raw = localStorage.getItem(PWA_AUTH_TOKEN_STORAGE_KEY);
+      return raw && raw.trim() ? raw.trim() : null;
+    }
+    if (typeof sessionStorage === 'undefined') return null;
+    const raw = sessionStorage.getItem(BROWSER_AUTH_TOKEN_STORAGE_KEY);
     return raw && raw.trim() ? raw.trim() : null;
   } catch {
     return null;
@@ -17,10 +36,21 @@ export function setAuthToken(token: string | null) {
   memoryToken = token;
   try {
     if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(LEGACY_SHARED_TOKEN_KEY);
+    }
+    if (isStandaloneApp()) {
+      if (typeof localStorage !== 'undefined') {
+        if (token) {
+          localStorage.setItem(PWA_AUTH_TOKEN_STORAGE_KEY, token);
+        } else {
+          localStorage.removeItem(PWA_AUTH_TOKEN_STORAGE_KEY);
+        }
+      }
+    } else if (typeof sessionStorage !== 'undefined') {
       if (token) {
-        localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+        sessionStorage.setItem(BROWSER_AUTH_TOKEN_STORAGE_KEY, token);
       } else {
-        localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+        sessionStorage.removeItem(BROWSER_AUTH_TOKEN_STORAGE_KEY);
       }
     }
   } catch {

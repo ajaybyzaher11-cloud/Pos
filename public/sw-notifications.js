@@ -54,7 +54,8 @@ self.addEventListener('push', (event) => {
       resolveNotificationIcon(payload.icon),
     ])
       .then(([existing, icon]) => {
-        const alreadyShown = Array.isArray(existing) && existing.length > 0;
+        const alreadyShown =
+          Array.isArray(existing) && existing.some((item) => item && item.silent !== true);
         return self.registration.showNotification(title, {
           body,
           icon,
@@ -91,11 +92,12 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const notif = event.notification.data || {};
   const params = new URLSearchParams();
+  params.set('source', 'pwa');
   if (notif.kind) params.set('notifKind', String(notif.kind));
   if (notif.peer_id !== undefined && notif.peer_id !== null) {
     params.set('peerId', String(notif.peer_id));
   }
-  const targetUrl = params.toString() ? `/?${params.toString()}` : '/';
+  const targetUrl = `/?${params.toString()}`;
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {

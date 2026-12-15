@@ -47,6 +47,7 @@ import {
   saveCustomNotificationAudio,
   savePresentedNotifIds,
   setNotificationSoundMode,
+  setNotificationSoundUser,
   setUserNotifChoice,
   stopCustomNotificationAudio,
   subscribeCustomAudioPlaying,
@@ -55,11 +56,13 @@ import {
   type NotificationSoundMode,
 } from './utils/notificationSound.ts';
 import {
+  clearShownOsTags,
   getNotificationPermissionState,
   requestAndSubscribePush,
   sendTestOsNotification,
   showOsNotification,
   syncPushSubscription,
+  unsubscribePushSubscription,
 } from './utils/pushNotifications.ts';
 import {
   getUserRoleDisplay,
@@ -591,23 +594,45 @@ export default function App() {
 
   const handleAuthenticated = (authedUser: PublicUser, issuedToken: string) => {
     knownNotifIdsRef.current.clear();
+    dismissedAlertsRef.current = { userId: null, keys: new Set() };
     alertsInitializedRef.current = false;
+    clearShownOsTags();
+    setNotificationSoundUser(authedUser.id);
     setNeedsBootstrap(false);
     setSessionNotice(null);
     setAuthToken(issuedToken);
     setToken(issuedToken);
     setUser(authedUser);
     setActiveTab(getDefaultTabForUser(authedUser));
+    setInventorySubTab('products');
+    setInvoicesSubTab('invoices');
+    setGlobalSearch('');
+    setMobileMenuOpen(false);
+    setNotifOpen(false);
+    setShowPhonePushGuide(false);
+    setPushStatusMsg(null);
+    setAvatarModalOpen(false);
   };
 
   const handleLogout = useCallback((notice?: string) => {
+    const activeToken = getAuthToken();
+    if (activeToken) {
+      void unsubscribePushSubscription(activeToken);
+    }
     knownNotifIdsRef.current.clear();
     dismissedAlertsRef.current = { userId: null, keys: new Set() };
     alertsInitializedRef.current = false;
+    clearShownOsTags();
+    setNotificationSoundUser(null);
     setAuthToken(null);
     setToken(null);
     setUser(null);
     setSessionNotice(typeof notice === 'string' ? notice : null);
+    setActiveTab('pos');
+    setInventorySubTab('products');
+    setInvoicesSubTab('invoices');
+    setGlobalSearch('');
+    setMobileMenuOpen(false);
     setDashboard(null);
     setProducts([]);
     setCategories([]);
@@ -622,7 +647,11 @@ export default function App() {
     setToasts([]);
     setPushSubscribed(false);
     setPushStatusMsg(null);
+    setShowPhonePushGuide(false);
+    setNotifConsentOpen(false);
+    setUserNotifChoiceState(null);
     setNotifOpen(false);
+    setAvatarModalOpen(false);
     setChatUnread({ total_unread: 0, group_unread: 0, by_peer: {} });
     setUnseenDamageCount(0);
     setChatTargetRequest(null);
@@ -1054,7 +1083,8 @@ export default function App() {
       const perm = getNotificationPermissionState();
       if (!active) return;
       setNotifPermission(perm);
-      if (perm === 'granted') {
+      const userChoice = getUserNotifChoice(user.id);
+      if (perm === 'granted' && userChoice !== 'declined') {
         const res = await syncPushSubscription();
         if (!active) return;
         setPushSubscribed(res.subscribed);
@@ -1075,7 +1105,7 @@ export default function App() {
       navigator.serviceWorker.addEventListener('controllerchange', onSwControllerChange);
     }
     const onFocusSync = () => {
-      if (getNotificationPermissionState() === 'granted') {
+      if (getNotificationPermissionState() === 'granted' && getUserNotifChoice(user.id) !== 'declined') {
         void refreshPushSync();
       }
     };
@@ -1099,7 +1129,11 @@ export default function App() {
         created_at: new Date().toISOString(),
         peer_id: peerVal,
       });
-      window.history.replaceState({}, '', window.location.pathname);
+      const cleanParams = new URLSearchParams(window.location.search);
+      cleanParams.delete('notifKind');
+      cleanParams.delete('peerId');
+      const cleanQs = cleanParams.toString();
+      window.history.replaceState({}, '', cleanQs ? `${window.location.pathname}?${cleanQs}` : window.location.pathname);
     }
 
     return () => {
@@ -1160,8 +1194,12 @@ export default function App() {
   }, [user]);
 
   useEffect(() => {
-    void preloadCustomNotificationAudio();
-  }, []);
+    const uid = user?.id ?? null;
+    setNotificationSoundUser(uid);
+    setSoundMode(getNotificationSoundMode(uid));
+    setCustomAudioMeta(getCustomAudioMeta(uid));
+    void preloadCustomNotificationAudio(uid);
+  }, [user?.id]);
 
   useEffect(() => {
     if (!user) return;
@@ -1178,21 +1216,21 @@ export default function App() {
 
   const handleChangeSoundMode = (nextMode: NotificationSoundMode) => {
     setSoundMode(nextMode);
-    setNotificationSoundMode(nextMode);
+    setNotificationSoundMode(nextMode, user?.id ?? null);
   };
 
   const handleUploadCustomAudio = async (file: File) => {
     unlockNotificationAudio();
-    const meta = await saveCustomNotificationAudio(file);
+    const meta = await saveCustomNotificationAudio(file, user?.id ?? null);
     setCustomAudioMeta(meta);
     setSoundMode('custom');
     void playCustomNotificationAudio(5000);
   };
 
   const handleClearCustomAudio = async () => {
-    await clearCustomNotificationAudio();
+    await clearCustomNotificationAudio(user?.id ?? null);
     setCustomAudioMeta(null);
-    setSoundMode(getNotificationSoundMode());
+    setSoundMode(getNotificationSoundMode(user?.id ?? null));
   };
 
   const handleEnableOsNotifications = async (playConfirmation = true) => {

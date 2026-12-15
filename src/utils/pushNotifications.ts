@@ -9,6 +9,10 @@ import type { LiveNotification } from '../types.ts';
 
 const shownOsTags = new Set<string>();
 
+export function clearShownOsTags(): void {
+  shownOsTags.clear();
+}
+
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
   const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
@@ -199,6 +203,32 @@ export async function requestAndSubscribePush(): Promise<{
   return syncPushSubscription();
 }
 
+export async function unsubscribePushSubscription(authToken: string): Promise<void> {
+  if (!authToken || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return;
+  }
+  try {
+    const reg =
+      (await navigator.serviceWorker.getRegistration('/')) ?? (await navigator.serviceWorker.getRegistration());
+    if (!reg || !('pushManager' in reg)) return;
+    const sub = await reg.pushManager.getSubscription();
+    const endpoint = sub?.endpoint?.trim();
+    if (!endpoint) return;
+
+    await fetch('/api/push/unsubscribe', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({ endpoint }),
+      keepalive: true,
+    });
+  } catch {
+    // ignore cleanup failures on logout
+  }
+}
+
 export interface OsNotificationBranding {
   systemName?: string;
   systemLogoUrl?: string | null;
@@ -244,7 +274,8 @@ export async function showOsNotification(
     return false;
   }
 
-  const shouldMuteOsBanner = mode !== 'device' || inAppSoundPlayed;
+  const isAppVisible = typeof document !== 'undefined' && document.visibilityState === 'visible';
+  const shouldMuteOsBanner = mode === 'muted' || (mode !== 'device' && inAppSoundPlayed && isAppVisible);
   const resolvedIcon = branding?.systemLogoUrl || '/pwa-192x192.png';
   const parsedTime = notif.created_at ? Date.parse(notif.created_at) : NaN;
   const timestamp = Number.isFinite(parsedTime) ? parsedTime : Date.now();

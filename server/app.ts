@@ -2762,7 +2762,7 @@ export function createExpressApp(): express.Express {
           orientation: 'any',
           dir: 'rtl',
           lang: 'ar',
-          start_url: '/',
+          start_url: '/?source=pwa',
           scope: '/',
           icons,
         },

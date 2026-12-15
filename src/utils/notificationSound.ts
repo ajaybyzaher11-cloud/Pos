@@ -27,7 +27,9 @@ let chimeWavUrl: string | null = null;
 let fallbackChimeAudio: HTMLAudioElement | null = null;
 let fallbackChimePrimed = false;
 
+let activeAudioUserId: number | null = null;
 let cachedCustomRecord: StoredCustomAudioRecord | null = null;
+let cachedCustomRecordUserId: number | null = null;
 let cachedCustomAudioBuffer: AudioBuffer | null = null;
 let cachedCustomBlobUrl: string | null = null;
 let persistentCustomAudioEl: HTMLAudioElement | null = null;
@@ -38,6 +40,46 @@ let activeCustomGain: GainNode | null = null;
 let activeStopTimer: ReturnType<typeof setTimeout> | null = null;
 let isCustomCurrentlyPlaying = false;
 const playingListeners = new Set<(playing: boolean) => void>();
+
+function resolveTargetUserId(explicitUserId?: number | null): number | null {
+  if (typeof explicitUserId === 'number' && Number.isFinite(explicitUserId)) {
+    return explicitUserId;
+  }
+  return activeAudioUserId;
+}
+
+function getSoundModeStorageKey(userId?: number | null): string {
+  const uid = resolveTargetUserId(userId);
+  return uid ? `${SOUND_MODE_KEY}_u_${uid}` : SOUND_MODE_KEY;
+}
+
+function getCustomAudioMetaKey(userId?: number | null): string {
+  const uid = resolveTargetUserId(userId);
+  return uid ? `${CUSTOM_AUDIO_META_KEY}_u_${uid}` : CUSTOM_AUDIO_META_KEY;
+}
+
+function getCustomAudioIdbKey(userId?: number | null): string {
+  const uid = resolveTargetUserId(userId);
+  return uid ? `${IDB_CUSTOM_KEY}_u_${uid}` : IDB_CUSTOM_KEY;
+}
+
+export function setNotificationSoundUser(userId: number | null): void {
+  if (activeAudioUserId === userId) return;
+  activeAudioUserId = userId;
+  stopCustomNotificationAudio();
+  cachedCustomRecord = null;
+  cachedCustomRecordUserId = null;
+  cachedCustomAudioBuffer = null;
+  if (cachedCustomBlobUrl) {
+    URL.revokeObjectURL(cachedCustomBlobUrl);
+    cachedCustomBlobUrl = null;
+  }
+  if (persistentCustomAudioEl) {
+    persistentCustomAudioEl.removeAttribute('src');
+    persistentCustomAudioEl.load();
+  }
+  customAudioElPrimed = false;
+}
 
 function notifyPlayingListeners(playing: boolean) {
   isCustomCurrentlyPlaying = playing;
@@ -60,8 +102,9 @@ export function subscribeCustomAudioPlaying(cb: (playing: boolean) => void): () 
 
 const SOUND_MIGRATED_KEY = 'cb_notif_sound_v2_migrated';
 
-export function getNotificationSoundMode(): NotificationSoundMode {
+export function getNotificationSoundMode(userId?: number | null): NotificationSoundMode {
   try {
+    const key = getSoundModeStorageKey(userId);
     if (!localStorage.getItem(SOUND_MIGRATED_KEY)) {
       const current = localStorage.getItem(SOUND_MODE_KEY);
       if (current === 'builtin') {
@@ -69,7 +112,7 @@ export function getNotificationSoundMode(): NotificationSoundMode {
       }
       localStorage.setItem(SOUND_MIGRATED_KEY, '1');
     }
-    const raw = localStorage.getItem(SOUND_MODE_KEY);
+    const raw = localStorage.getItem(key);
     if (raw === 'device' || raw === 'custom' || raw === 'builtin' || raw === 'muted') {
       return raw;
     }
@@ -79,9 +122,9 @@ export function getNotificationSoundMode(): NotificationSoundMode {
   return 'device';
 }
 
-export function setNotificationSoundMode(mode: NotificationSoundMode): void {
+export function setNotificationSoundMode(mode: NotificationSoundMode, userId?: number | null): void {
   try {
-    localStorage.setItem(SOUND_MODE_KEY, mode);
+    localStorage.setItem(getSoundModeStorageKey(userId), mode);
   } catch {
     // ignore
   }
@@ -133,9 +176,9 @@ export function savePresentedNotifIds(userId: number, ids: Set<string>): void {
   }
 }
 
-export function getCustomAudioMeta(): CustomAudioMeta | null {
+export function getCustomAudioMeta(userId?: number | null): CustomAudioMeta | null {
   try {
-    const raw = localStorage.getItem(CUSTOM_AUDIO_META_KEY);
+    const raw = localStorage.getItem(getCustomAudioMetaKey(userId));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<CustomAudioMeta>;
     if (typeof parsed.name === 'string' && typeof parsed.size === 'number') {
@@ -211,13 +254,15 @@ async function tryDecodeCustomRecord(record: StoredCustomAudioRecord): Promise<A
   }
 }
 
-async function loadCustomAudioRecord(): Promise<StoredCustomAudioRecord | null> {
-  if (cachedCustomRecord) return cachedCustomRecord;
+async function loadCustomAudioRecord(userId?: number | null): Promise<StoredCustomAudioRecord | null> {
+  const uid = resolveTargetUserId(userId);
+  if (cachedCustomRecord && cachedCustomRecordUserId === uid) return cachedCustomRecord;
   try {
     const db = await openAudioDb();
+    const idbKey = getCustomAudioIdbKey(uid);
     const raw = await new Promise<unknown>((resolve, reject) => {
       const tx = db.transaction(IDB_STORE, 'readonly');
-      const req = tx.objectStore(IDB_STORE).get(IDB_CUSTOM_KEY);
+      const req = tx.objectStore(IDB_STORE).get(idbKey);
       req.onsuccess = () => resolve(req.result ?? null);
       req.onerror = () => reject(req.error);
     });
@@ -244,6 +289,7 @@ async function loadCustomAudioRecord(): Promise<StoredCustomAudioRecord | null> 
 
     if (!record || record.data.byteLength === 0) return null;
     cachedCustomRecord = record;
+    cachedCustomRecordUserId = uid;
     attachCustomBlobUrl(record);
     void tryDecodeCustomRecord(record);
     return record;
@@ -252,13 +298,14 @@ async function loadCustomAudioRecord(): Promise<StoredCustomAudioRecord | null> 
   }
 }
 
-export async function preloadCustomNotificationAudio(): Promise<void> {
-  if (getCustomAudioMeta() || getNotificationSoundMode() === 'custom') {
-    await loadCustomAudioRecord();
+export async function preloadCustomNotificationAudio(userId?: number | null): Promise<void> {
+  if (getCustomAudioMeta(userId) || getNotificationSoundMode(userId) === 'custom') {
+    await loadCustomAudioRecord(userId);
   }
 }
 
-export async function saveCustomNotificationAudio(file: File): Promise<CustomAudioMeta> {
+export async function saveCustomNotificationAudio(file: File, userId?: number | null): Promise<CustomAudioMeta> {
+  const uid = resolveTargetUserId(userId);
   const maxBytes = 20 * 1024 * 1024;
   if (file.size <= 0) {
     throw new Error('الملف الصوتي فارغ');
@@ -282,15 +329,17 @@ export async function saveCustomNotificationAudio(file: File): Promise<CustomAud
   };
 
   const db = await openAudioDb();
+  const idbKey = getCustomAudioIdbKey(uid);
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, 'readwrite');
-    tx.objectStore(IDB_STORE).put(record, IDB_CUSTOM_KEY);
+    tx.objectStore(IDB_STORE).put(record, idbKey);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error ?? new Error('تعذر حفظ النغمة'));
   });
   db.close();
 
   cachedCustomRecord = record;
+  cachedCustomRecordUserId = uid;
   cachedCustomAudioBuffer = null;
   attachCustomBlobUrl(record);
   await tryDecodeCustomRecord(record);
@@ -302,17 +351,19 @@ export async function saveCustomNotificationAudio(file: File): Promise<CustomAud
     updatedAt: new Date().toISOString(),
   };
   try {
-    localStorage.setItem(CUSTOM_AUDIO_META_KEY, JSON.stringify(meta));
+    localStorage.setItem(getCustomAudioMetaKey(uid), JSON.stringify(meta));
   } catch {
     // ignore
   }
-  setNotificationSoundMode('custom');
+  setNotificationSoundMode('custom', uid);
   return meta;
 }
 
-export async function clearCustomNotificationAudio(): Promise<void> {
+export async function clearCustomNotificationAudio(userId?: number | null): Promise<void> {
+  const uid = resolveTargetUserId(userId);
   stopCustomNotificationAudio();
   cachedCustomRecord = null;
+  cachedCustomRecordUserId = null;
   cachedCustomAudioBuffer = null;
   if (cachedCustomBlobUrl) {
     URL.revokeObjectURL(cachedCustomBlobUrl);
@@ -325,14 +376,15 @@ export async function clearCustomNotificationAudio(): Promise<void> {
   customAudioElPrimed = false;
 
   try {
-    localStorage.removeItem(CUSTOM_AUDIO_META_KEY);
-    if (getNotificationSoundMode() === 'custom') {
-      setNotificationSoundMode('device');
+    localStorage.removeItem(getCustomAudioMetaKey(uid));
+    if (getNotificationSoundMode(uid) === 'custom') {
+      setNotificationSoundMode('device', uid);
     }
     const db = await openAudioDb();
+    const idbKey = getCustomAudioIdbKey(uid);
     await new Promise<void>((resolve) => {
       const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).delete(IDB_CUSTOM_KEY);
+      tx.objectStore(IDB_STORE).delete(idbKey);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });

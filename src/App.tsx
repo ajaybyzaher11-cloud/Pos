@@ -258,7 +258,7 @@ export default function App() {
 
     const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
     if (manifestLink) {
-      const versionKey = `${resolvedName}|${resolvedLogo || 'default'}`;
+      const versionKey = `${resolvedName}|${resolvedLogo || 'default'}|${resolvedBadge || 'none'}`;
       manifestLink.href = `/api/manifest.webmanifest?v=${encodeURIComponent(versionKey)}`;
     }
   }, [systemSettings.system_name, systemSettings.system_logo_url, systemSettings.system_logo_badge_url]);
@@ -334,7 +334,7 @@ export default function App() {
     const logoUrl = systemSettings.system_logo_url;
     const badgeUrl = systemSettings.system_logo_badge_url;
     if (!isAdmin || !token || !logoUrl || badgeUrl) return;
-    const sessionKey = `cb_badge_sync_${logoUrl}`;
+    const sessionKey = `cb_badge_sync_v2_${logoUrl}`;
     try {
       if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(sessionKey)) {
         return;

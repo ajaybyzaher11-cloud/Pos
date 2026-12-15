@@ -5,9 +5,32 @@ import {
   playCustomNotificationAudio,
   type NotificationSoundMode,
 } from './notificationSound.ts';
+import { buildBadgeBlobFromUrl } from './logoBadge.ts';
 import type { LiveNotification } from '../types.ts';
 
 const shownOsTags = new Set<string>();
+const dynamicBadgeDataUrlCache = new Map<string, string>();
+
+async function getDynamicBadgeDataUrl(imageUrl: string): Promise<string | undefined> {
+  const existing = dynamicBadgeDataUrlCache.get(imageUrl);
+  if (existing) return existing;
+  try {
+    const blob = await buildBadgeBlobFromUrl(imageUrl);
+    if (!blob) return undefined;
+    const dataUrl = await new Promise<string | undefined>((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : undefined);
+      reader.onerror = () => resolve(undefined);
+      reader.readAsDataURL(blob);
+    });
+    if (dataUrl) {
+      dynamicBadgeDataUrlCache.set(imageUrl, dataUrl);
+    }
+    return dataUrl;
+  } catch {
+    return undefined;
+  }
+}
 
 export function clearShownOsTags(): void {
   shownOsTags.clear();
@@ -279,7 +302,9 @@ export async function showOsNotification(
   const shouldMuteOsBanner = mode === 'muted' || (mode !== 'device' && inAppSoundPlayed && isAppVisible);
   const hasCustomLogo = Boolean(branding?.systemLogoUrl);
   const resolvedIcon = branding?.systemLogoUrl || '/pwa-192x192.png';
-  const resolvedBadge = hasCustomLogo ? (branding?.systemLogoBadgeUrl || undefined) : '/notif-badge.png';
+  const resolvedBadge = hasCustomLogo
+    ? branding?.systemLogoBadgeUrl || (await getDynamicBadgeDataUrl(resolvedIcon))
+    : '/notif-badge.png';
   const parsedTime = notif.created_at ? Date.parse(notif.created_at) : NaN;
   const timestamp = Number.isFinite(parsedTime) ? parsedTime : Date.now();
 

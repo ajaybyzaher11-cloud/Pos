@@ -2704,6 +2704,26 @@ export function createExpressApp(): express.Express {
     }
 
     const resolvedName = sys.system_name?.trim() || DEFAULT_SYSTEM_NAME;
+    const monochromeBadgeEntry = sys.system_logo_url
+      ? sys.system_logo_badge_url
+        ? [
+            {
+              src: sys.system_logo_badge_url,
+              sizes: '96x96',
+              type: 'image/png',
+              purpose: 'monochrome',
+            },
+          ]
+        : []
+      : [
+          {
+            src: '/notif-badge.png',
+            sizes: '96x96',
+            type: 'image/png',
+            purpose: 'monochrome',
+          },
+        ];
+
     const icons = sys.system_logo_url
       ? logo192Url && logoMaskableUrl
         ? [
@@ -2725,6 +2745,7 @@ export function createExpressApp(): express.Express {
               type: 'image/png',
               purpose: 'maskable',
             },
+            ...monochromeBadgeEntry,
           ]
         : [
             {
@@ -2739,6 +2760,7 @@ export function createExpressApp(): express.Express {
               type: primaryMime,
               purpose: 'maskable',
             },
+            ...monochromeBadgeEntry,
           ]
       : [
           {
@@ -2759,6 +2781,7 @@ export function createExpressApp(): express.Express {
             type: 'image/png',
             purpose: 'maskable',
           },
+          ...monochromeBadgeEntry,
         ];
 
     res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');

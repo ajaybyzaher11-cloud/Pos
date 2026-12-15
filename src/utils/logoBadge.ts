@@ -1,3 +1,200 @@
+export interface ExtractedMaskResult {
+  maskData: Uint8ClampedArray;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+function computeOtsuThreshold(values: number[]): number {
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < values.length; i += 1) {
+    const v = Math.max(0, Math.min(255, Math.round(values[i])));
+    hist[v] += 1;
+  }
+
+  const total = values.length;
+  if (total === 0) return 48;
+
+  let sum = 0;
+  for (let t = 0; t < 256; t += 1) {
+    sum += t * hist[t];
+  }
+
+  let sumB = 0;
+  let wB = 0;
+  let maxBetween = -1;
+  let threshold = 48;
+  let bestMB = 0;
+  let bestMF = 96;
+
+  for (let t = 0; t < 256; t += 1) {
+    wB += hist[t];
+    if (wB === 0) continue;
+    const wF = total - wB;
+    if (wF === 0) break;
+
+    sumB += t * hist[t];
+    const mB = sumB / wB;
+    const mF = (sum - sumB) / wF;
+    const between = wB * wF * (mB - mF) * (mB - mF);
+    if (between > maxBetween) {
+      maxBetween = between;
+      threshold = t;
+      bestMB = mB;
+      bestMF = mF;
+    }
+  }
+
+  return Math.max(threshold, Math.round((bestMB + bestMF) * 0.46));
+}
+
+export function extractMonochromeMaskFromPixels(
+  data: Uint8ClampedArray,
+  sampleSize: number
+): ExtractedMaskResult | null {
+  const totalPixels = sampleSize * sampleSize;
+  let transparentCount = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] < 24) transparentCount += 1;
+  }
+
+  const maskData = new Uint8ClampedArray(data.length);
+
+  if (transparentCount / totalPixels >= 0.12) {
+    for (let i = 0; i < data.length; i += 4) {
+      maskData[i] = 255;
+      maskData[i + 1] = 255;
+      maskData[i + 2] = 255;
+      maskData[i + 3] = data[i + 3];
+    }
+  } else {
+    // Sample outer ring (inset 2..7px) to determine background median color cleanly
+    const borderR: number[] = [];
+    const borderG: number[] = [];
+    const borderB: number[] = [];
+
+    for (let y = 0; y < sampleSize; y += 1) {
+      for (let x = 0; x < sampleSize; x += 1) {
+        const inOuterMargin = x >= 2 && x < sampleSize - 2 && y >= 2 && y < sampleSize - 2;
+        const inRing = x < 8 || x >= sampleSize - 8 || y < 8 || y >= sampleSize - 8;
+        if (inOuterMargin && inRing) {
+          const idx = (y * sampleSize + x) * 4;
+          borderR.push(data[idx]);
+          borderG.push(data[idx + 1]);
+          borderB.push(data[idx + 2]);
+        }
+      }
+    }
+
+    if (borderR.length === 0) return null;
+    borderR.sort((a, b) => a - b);
+    borderG.sort((a, b) => a - b);
+    borderB.sort((a, b) => a - b);
+
+    const mid = Math.floor(borderR.length / 2);
+    const bgR = borderR[mid];
+    const bgG = borderG[mid];
+    const bgB = borderB[mid];
+
+    const scores = new Float32Array(totalPixels);
+    const innerScores: number[] = [];
+    const innerPad = Math.max(4, Math.round(sampleSize * 0.06));
+
+    for (let y = 0; y < sampleSize; y += 1) {
+      for (let x = 0; x < sampleSize; x += 1) {
+        const pIdx = y * sampleSize + x;
+        const idx = pIdx * 4;
+        const dr = data[idx] - bgR;
+        const dg = data[idx + 1] - bgG;
+        const db = data[idx + 2] - bgB;
+        // Euclidean RGB distance scaled from [0..441.67] into [0..255]
+        const distNorm = Math.min(255, Math.sqrt(dr * dr + dg * dg + db * db) / 1.732);
+        scores[pIdx] = distNorm;
+        if (x >= innerPad && x < sampleSize - innerPad && y >= innerPad && y < sampleSize - innerPad) {
+          innerScores.push(distNorm);
+        }
+      }
+    }
+
+    let threshold = Math.max(30, computeOtsuThreshold(innerScores));
+
+    const buildAlphaAtThreshold = (thresh: number): number => {
+      const low = Math.max(14, thresh - 14);
+      const high = Math.min(245, thresh + 14);
+      const span = Math.max(1, high - low);
+      let fgCount = 0;
+
+      for (let y = 0; y < sampleSize; y += 1) {
+        for (let x = 0; x < sampleSize; x += 1) {
+          const pIdx = y * sampleSize + x;
+          const idx = pIdx * 4;
+          // Ignore 2px outer frame edges so rounded icon borders don't form a box
+          if (x < 3 || x >= sampleSize - 3 || y < 3 || y >= sampleSize - 3) {
+            maskData[idx] = 255;
+            maskData[idx + 1] = 255;
+            maskData[idx + 2] = 255;
+            maskData[idx + 3] = 0;
+            continue;
+          }
+          const score = scores[pIdx];
+          let fgAlpha = 0;
+          if (score >= high) {
+            fgAlpha = 255;
+          } else if (score > low) {
+            fgAlpha = Math.round(((score - low) / span) * 255);
+          }
+          const finalAlpha = Math.round((fgAlpha * data[idx + 3]) / 255);
+          if (finalAlpha >= 64) fgCount += 1;
+          maskData[idx] = 255;
+          maskData[idx + 1] = 255;
+          maskData[idx + 2] = 255;
+          maskData[idx + 3] = finalAlpha;
+        }
+      }
+      return fgCount / totalPixels;
+    };
+
+    let fgRatio = buildAlphaAtThreshold(threshold);
+    if (fgRatio > 0.62) {
+      threshold = Math.min(210, threshold + 28);
+      fgRatio = buildAlphaAtThreshold(threshold);
+    }
+    if (fgRatio < 0.02 || fgRatio > 0.72) {
+      return null;
+    }
+  }
+
+  // Remove isolated single-pixel specks and locate tight foreground bounding box
+  let minX = sampleSize;
+  let minY = sampleSize;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 1; y < sampleSize - 1; y += 1) {
+    for (let x = 1; x < sampleSize - 1; x += 1) {
+      const idx = (y * sampleSize + x) * 4 + 3;
+      const alpha = maskData[idx];
+      if (alpha >= 48) {
+        const n1 = maskData[((y - 1) * sampleSize + x) * 4 + 3] >= 48 ? 1 : 0;
+        const n2 = maskData[((y + 1) * sampleSize + x) * 4 + 3] >= 48 ? 1 : 0;
+        const n3 = maskData[(y * sampleSize + (x - 1)) * 4 + 3] >= 48 ? 1 : 0;
+        const n4 = maskData[(y * sampleSize + (x + 1)) * 4 + 3] >= 48 ? 1 : 0;
+        if (n1 + n2 + n3 + n4 === 0) {
+          maskData[idx] = 0;
+          continue;
+        }
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  if (maxX < minX || maxY < minY) return null;
+  return { maskData, minX, minY, maxX, maxY };
+}
+
 export async function extractMonochromeBadgeBlob(img: HTMLImageElement): Promise<Blob | null> {
   const sampleSize = 128;
   const srcCanvas = document.createElement('canvas');
@@ -12,125 +209,20 @@ export async function extractMonochromeBadgeBlob(img: HTMLImageElement): Promise
   srcCtx.drawImage(img, 0, 0, sampleSize, sampleSize);
 
   const imgData = srcCtx.getImageData(0, 0, sampleSize, sampleSize);
-  const data = imgData.data;
-  const totalPixels = sampleSize * sampleSize;
+  const extracted = extractMonochromeMaskFromPixels(imgData.data, sampleSize);
+  if (!extracted) return null;
 
-  let transparentCount = 0;
-  for (let i = 0; i < data.length; i += 4) {
-    if (data[i + 3] < 24) transparentCount += 1;
-  }
-
-  const maskData = new Uint8ClampedArray(data.length);
-
-  if (transparentCount / totalPixels >= 0.12) {
-    // Transparent PNG: keep alpha silhouette in pure white
-    for (let i = 0; i < data.length; i += 4) {
-      const alpha = data[i + 3];
-      maskData[i] = 255;
-      maskData[i + 1] = 255;
-      maskData[i + 2] = 255;
-      maskData[i + 3] = alpha;
-    }
-  } else {
-    // Opaque square/cropped logo: isolate foreground emblem from uniform edge background
-    let sumR = 0;
-    let sumG = 0;
-    let sumB = 0;
-    let borderCount = 0;
-
-    for (let y = 0; y < sampleSize; y += 1) {
-      for (let x = 0; x < sampleSize; x += 1) {
-        if (x < 4 || x >= sampleSize - 4 || y < 4 || y >= sampleSize - 4) {
-          const idx = (y * sampleSize + x) * 4;
-          sumR += data[idx];
-          sumG += data[idx + 1];
-          sumB += data[idx + 2];
-          borderCount += 1;
-        }
-      }
-    }
-
-    if (borderCount === 0) return null;
-    const bgR = sumR / borderCount;
-    const bgG = sumG / borderCount;
-    const bgB = sumB / borderCount;
-
-    let spreadSum = 0;
-    for (let y = 0; y < sampleSize; y += 1) {
-      for (let x = 0; x < sampleSize; x += 1) {
-        if (x < 4 || x >= sampleSize - 4 || y < 4 || y >= sampleSize - 4) {
-          const idx = (y * sampleSize + x) * 4;
-          const dr = data[idx] - bgR;
-          const dg = data[idx + 1] - bgG;
-          const db = data[idx + 2] - bgB;
-          spreadSum += Math.sqrt(dr * dr + dg * dg + db * db);
-        }
-      }
-    }
-
-    const avgSpread = spreadSum / borderCount;
-    if (avgSpread > 36) {
-      // Background is not uniform enough to isolate a clean monochrome emblem
-      return null;
-    }
-
-    let fgCount = 0;
-    for (let i = 0; i < data.length; i += 4) {
-      const dr = data[i] - bgR;
-      const dg = data[i + 1] - bgG;
-      const db = data[i + 2] - bgB;
-      const dist = Math.sqrt(dr * dr + dg * dg + db * db);
-
-      let fgAlpha = 0;
-      if (dist >= 56) {
-        fgAlpha = 255;
-      } else if (dist > 22) {
-        fgAlpha = Math.round(((dist - 22) / 34) * 255);
-      }
-
-      const finalAlpha = Math.round((fgAlpha * data[i + 3]) / 255);
-      if (finalAlpha >= 64) fgCount += 1;
-
-      maskData[i] = 255;
-      maskData[i + 1] = 255;
-      maskData[i + 2] = 255;
-      maskData[i + 3] = finalAlpha;
-    }
-
-    const fgRatio = fgCount / totalPixels;
-    if (fgRatio < 0.025 || fgRatio > 0.72) {
-      return null;
-    }
-  }
-
-  // Find bounding box of extracted white silhouette so it fits crisp & centered at 96x96
-  let minX = sampleSize;
-  let minY = sampleSize;
-  let maxX = -1;
-  let maxY = -1;
-  for (let y = 0; y < sampleSize; y += 1) {
-    for (let x = 0; x < sampleSize; x += 1) {
-      const alpha = maskData[(y * sampleSize + x) * 4 + 3];
-      if (alpha >= 48) {
-        if (x < minX) minX = x;
-        if (y < minY) minY = y;
-        if (x > maxX) maxX = x;
-        if (y > maxY) maxY = y;
-      }
-    }
-  }
-
-  if (maxX < minX || maxY < minY) return null;
+  const { maskData, minX, minY, maxX, maxY } = extracted;
 
   const maskCanvas = document.createElement('canvas');
   maskCanvas.width = sampleSize;
   maskCanvas.height = sampleSize;
   const maskCtx = maskCanvas.getContext('2d');
   if (!maskCtx) return null;
-  maskCtx.putImageData(new ImageData(maskData, sampleSize, sampleSize), 0, 0);
+  maskCtx.putImageData(new ImageData(new Uint8ClampedArray(maskData), sampleSize, sampleSize), 0, 0);
 
   const badgeSize = 96;
-  const padding = 10;
+  const padding = 8;
   const maxSpan = badgeSize - padding * 2;
   const cropW = maxX - minX + 1;
   const cropH = maxY - minY + 1;

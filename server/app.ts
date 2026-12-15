@@ -251,10 +251,13 @@ async function setAppSetting(key: string, value: string | null): Promise<void> {
 async function getSystemSettings(): Promise<SystemSettings> {
   const rawName = (await getAppSetting('system_name'))?.trim() || '';
   const rawSystemLogo = await getAppSetting('system_logo_url');
+  const rawSystemLogoBadge = await getAppSetting('system_logo_badge_url');
   const rawGroupAvatar = await getAppSetting('group_avatar_url');
   const rawTeamAvatar = await getAppSetting('team_avatar_url');
 
   const systemLogo = rawSystemLogo && rawSystemLogo.length > 0 ? rawSystemLogo : null;
+  const systemLogoBadge =
+    systemLogo && rawSystemLogoBadge && rawSystemLogoBadge.length > 0 ? rawSystemLogoBadge : null;
   const groupAvatar =
     rawGroupAvatar === null ? systemLogo : rawGroupAvatar.length > 0 ? rawGroupAvatar : null;
   const teamAvatar =
@@ -263,6 +266,7 @@ async function getSystemSettings(): Promise<SystemSettings> {
   return {
     system_name: rawName || DEFAULT_SYSTEM_NAME,
     system_logo_url: systemLogo,
+    system_logo_badge_url: systemLogoBadge,
     group_avatar_url: groupAvatar,
     team_avatar_url: teamAvatar,
   };
@@ -274,6 +278,7 @@ async function cleanupUnreferencedBrandingUrls(candidateUrls: Array<string | nul
       await getAppSetting('system_logo_url'),
       await getAppSetting('system_logo_192_url'),
       await getAppSetting('system_logo_maskable_url'),
+      await getAppSetting('system_logo_badge_url'),
       await getAppSetting('group_avatar_url'),
       await getAppSetting('team_avatar_url'),
     ].filter((u): u is string => Boolean(u && u.length > 0))
@@ -316,9 +321,18 @@ async function dispatchWebPush(
   if (matching.length === 0) return { sent: 0, total: 0, errors: [] };
 
   const systemLogo = await getAppSetting('system_logo_url');
+  const systemLogoBadge = await getAppSetting('system_logo_badge_url');
+  const resolvedIcon = systemLogo && systemLogo.length > 0 ? systemLogo : '/pwa-192x192.png';
+  const resolvedBadge =
+    systemLogo && systemLogo.length > 0
+      ? systemLogoBadge && systemLogoBadge.length > 0
+        ? systemLogoBadge
+        : null
+      : '/notif-badge.png';
   const payloadStr = JSON.stringify({
     ...notification,
-    icon: systemLogo || '/pwa-192x192.png',
+    icon: resolvedIcon,
+    badge: resolvedBadge,
   });
   let sent = 0;
   const errors: string[] = [];
@@ -2784,6 +2798,7 @@ export function createExpressApp(): express.Express {
         { name: 'logo', maxCount: 1 },
         { name: 'logo_192', maxCount: 1 },
         { name: 'logo_maskable', maxCount: 1 },
+        { name: 'logo_badge', maxCount: 1 },
       ])(req, res, (err: unknown) => {
         if (err) {
           const errCode = typeof err === 'object' && err !== null && 'code' in err ? (err as { code?: string }).code : '';
@@ -2848,11 +2863,27 @@ export function createExpressApp(): express.Express {
         nextMaskableUrl = `/api/system/logo/${keyMask}`;
       }
 
+      let nextBadgeUrl: string | null = null;
+      const fileBadge = filesMap.logo_badge?.[0];
+      if (fileBadge) {
+        const extBadge = extMap[fileBadge.mimetype] || '.png';
+        const keyBadge = `${crypto.randomUUID()}${extBadge}`;
+        await saveUploadedFileToDb(
+          'system_logo',
+          keyBadge,
+          fileBadge.mimetype,
+          `system-logo-badge${extBadge}`,
+          fileBadge.buffer
+        );
+        nextBadgeUrl = `/api/system/logo/${keyBadge}`;
+      }
+
       const syncGroups = String(req.query.sync_groups ?? req.body?.sync_groups ?? 'true') !== 'false';
       const oldUrls = [
         await getAppSetting('system_logo_url'),
         await getAppSetting('system_logo_192_url'),
         await getAppSetting('system_logo_maskable_url'),
+        await getAppSetting('system_logo_badge_url'),
         ...(syncGroups
           ? [await getAppSetting('group_avatar_url'), await getAppSetting('team_avatar_url')]
           : []),
@@ -2862,6 +2893,7 @@ export function createExpressApp(): express.Express {
       await setAppSetting('system_logo_url', nextUrl);
       await setAppSetting('system_logo_192_url', next192Url);
       await setAppSetting('system_logo_maskable_url', nextMaskableUrl);
+      await setAppSetting('system_logo_badge_url', nextBadgeUrl);
       if (syncGroups) {
         await setAppSetting('group_avatar_url', nextUrl);
         await setAppSetting('team_avatar_url', nextUrl);
@@ -2869,6 +2901,47 @@ export function createExpressApp(): express.Express {
       await cleanupUnreferencedBrandingUrls(oldUrls);
 
       broadcastSync(['system_settings', 'chat_settings', 'chat']);
+      res.json(await getSystemSettings());
+    })
+  );
+
+  app.post(
+    '/api/system/settings/logo-badge',
+    requireAuth,
+    requireAdmin,
+    (req: AuthedRequest, res: Response, next: NextFunction) => {
+      avatarUpload.single('logo_badge')(req, res, (err: unknown) => {
+        if (err) {
+          res.status(400).json({ error: 'تعذر حفظ شارة إشعارات التطبيق' });
+          return;
+        }
+        next();
+      });
+    },
+    asyncHandler(async (req: AuthedRequest, res: Response) => {
+      const fileBadge = req.file;
+      if (!fileBadge) {
+        res.status(400).json({ error: 'ملف شارة الإشعار مفقود' });
+        return;
+      }
+      const expectedLogoUrl = String(req.body?.for_logo_url ?? '').trim();
+      const currentLogoUrl = (await getAppSetting('system_logo_url'))?.trim() || '';
+      if (!currentLogoUrl || (expectedLogoUrl && expectedLogoUrl !== currentLogoUrl)) {
+        res.json(await getSystemSettings());
+        return;
+      }
+      const keyBadge = `${crypto.randomUUID()}.png`;
+      await saveUploadedFileToDb(
+        'system_logo',
+        keyBadge,
+        fileBadge.mimetype || 'image/png',
+        'system-logo-badge.png',
+        fileBadge.buffer
+      );
+      const oldBadgeUrl = await getAppSetting('system_logo_badge_url');
+      await setAppSetting('system_logo_badge_url', `/api/system/logo/${keyBadge}`);
+      await cleanupUnreferencedBrandingUrls([oldBadgeUrl]);
+      broadcastSync(['system_settings']);
       res.json(await getSystemSettings());
     })
   );
@@ -2883,6 +2956,7 @@ export function createExpressApp(): express.Express {
         await getAppSetting('system_logo_url'),
         await getAppSetting('system_logo_192_url'),
         await getAppSetting('system_logo_maskable_url'),
+        await getAppSetting('system_logo_badge_url'),
         ...(syncGroups
           ? [await getAppSetting('group_avatar_url'), await getAppSetting('team_avatar_url')]
           : []),
@@ -2891,6 +2965,7 @@ export function createExpressApp(): express.Express {
       await setAppSetting('system_logo_url', '');
       await setAppSetting('system_logo_192_url', null);
       await setAppSetting('system_logo_maskable_url', null);
+      await setAppSetting('system_logo_badge_url', null);
       if (syncGroups) {
         await setAppSetting('group_avatar_url', '');
         await setAppSetting('team_avatar_url', '');
@@ -2991,7 +3066,7 @@ export function createExpressApp(): express.Express {
         }
 
         await tx.run(
-          "DELETE FROM app_settings WHERE key IN ('system_name', 'system_logo_url', 'system_logo_192_url', 'system_logo_maskable_url', 'group_avatar_url', 'team_avatar_url')"
+          "DELETE FROM app_settings WHERE key IN ('system_name', 'system_logo_url', 'system_logo_192_url', 'system_logo_maskable_url', 'system_logo_badge_url', 'group_avatar_url', 'team_avatar_url')"
         );
         await tx.run('INSERT INTO categories (name, created_at) VALUES (?, ?) ON CONFLICT(name) DO NOTHING', ['عام', now]);
       });

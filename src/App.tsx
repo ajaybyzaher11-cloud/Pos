@@ -55,6 +55,7 @@ import {
   type CustomAudioMeta,
   type NotificationSoundMode,
 } from './utils/notificationSound.ts';
+import { buildBadgeBlobFromUrl } from './utils/logoBadge.ts';
 import {
   clearShownOsTags,
   getNotificationPermissionState,
@@ -197,12 +198,18 @@ export default function App() {
   const [systemSettings, setSystemSettings] = useState<SystemSettings>({
     system_name: 'بازار كليوباترا',
     system_logo_url: null,
+    system_logo_badge_url: null,
     group_avatar_url: null,
     team_avatar_url: null,
   });
-  const systemBrandingRef = useRef<{ systemName: string; systemLogoUrl: string | null }>({
+  const systemBrandingRef = useRef<{
+    systemName: string;
+    systemLogoUrl: string | null;
+    systemLogoBadgeUrl: string | null;
+  }>({
     systemName: 'بازار كليوباترا',
     systemLogoUrl: null,
+    systemLogoBadgeUrl: null,
   });
   const [toasts, setToasts] = useState<LiveNotification[]>([]);
   const [syncSignal, setSyncSignal] = useState(0);
@@ -220,9 +227,11 @@ export default function App() {
   useEffect(() => {
     const resolvedName = systemSettings.system_name?.trim() || 'بازار كليوباترا';
     const resolvedLogo = systemSettings.system_logo_url ?? null;
+    const resolvedBadge = resolvedLogo ? (systemSettings.system_logo_badge_url ?? null) : null;
     systemBrandingRef.current = {
       systemName: resolvedName,
       systemLogoUrl: resolvedLogo,
+      systemLogoBadgeUrl: resolvedBadge,
     };
     document.title = `${resolvedName} — نظام إدارة المبيعات والمخزون`;
 
@@ -252,7 +261,7 @@ export default function App() {
       const versionKey = `${resolvedName}|${resolvedLogo || 'default'}`;
       manifestLink.href = `/api/manifest.webmanifest?v=${encodeURIComponent(versionKey)}`;
     }
-  }, [systemSettings.system_name, systemSettings.system_logo_url]);
+  }, [systemSettings.system_name, systemSettings.system_logo_url, systemSettings.system_logo_badge_url]);
 
   const fetchSystemSettings = useCallback(async () => {
     try {
@@ -320,6 +329,44 @@ export default function App() {
   }, [checkBootstrapStatus]);
 
   const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'ADMIN';
+
+  useEffect(() => {
+    const logoUrl = systemSettings.system_logo_url;
+    const badgeUrl = systemSettings.system_logo_badge_url;
+    if (!isAdmin || !token || !logoUrl || badgeUrl) return;
+    const sessionKey = `cb_badge_sync_${logoUrl}`;
+    try {
+      if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(sessionKey)) {
+        return;
+      }
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem(sessionKey, '1');
+      }
+    } catch {
+      // ignore storage failure
+    }
+    let cancelled = false;
+    void buildBadgeBlobFromUrl(logoUrl)
+      .then(async (badgeBlob) => {
+        if (cancelled || !badgeBlob) return;
+        const fd = new FormData();
+        fd.append('logo_badge', badgeBlob, 'system-logo-badge.png');
+        fd.append('for_logo_url', logoUrl);
+        const updated = await apiFetch<SystemSettings>('/api/system/settings/logo-badge', {
+          method: 'POST',
+          body: fd,
+        });
+        if (!cancelled) {
+          setSystemSettings(updated);
+        }
+      })
+      .catch(() => {
+        // ignore silent background badge sync failure
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin, token, systemSettings.system_logo_url, systemSettings.system_logo_badge_url]);
 
   const presentLiveNotifications = useCallback(
     (incoming: LiveNotification[], currentUser: PublicUser, opts?: { skipSound?: boolean; forceBanner?: boolean }) => {

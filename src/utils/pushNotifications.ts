@@ -232,6 +232,7 @@ export async function unsubscribePushSubscription(authToken: string): Promise<vo
 export interface OsNotificationBranding {
   systemName?: string;
   systemLogoUrl?: string | null;
+  systemLogoBadgeUrl?: string | null;
 }
 
 export async function showOsNotification(
@@ -276,7 +277,9 @@ export async function showOsNotification(
 
   const isAppVisible = typeof document !== 'undefined' && document.visibilityState === 'visible';
   const shouldMuteOsBanner = mode === 'muted' || (mode !== 'device' && inAppSoundPlayed && isAppVisible);
+  const hasCustomLogo = Boolean(branding?.systemLogoUrl);
   const resolvedIcon = branding?.systemLogoUrl || '/pwa-192x192.png';
+  const resolvedBadge = hasCustomLogo ? (branding?.systemLogoBadgeUrl || undefined) : '/notif-badge.png';
   const parsedTime = notif.created_at ? Date.parse(notif.created_at) : NaN;
   const timestamp = Number.isFinite(parsedTime) ? parsedTime : Date.now();
 
@@ -288,7 +291,7 @@ export async function showOsNotification(
   } = {
     body: notif.message,
     icon: resolvedIcon,
-    badge: '/notif-badge.png',
+    ...(resolvedBadge ? { badge: resolvedBadge } : {}),
     tag: notif.id,
     timestamp,
     renotify: true,

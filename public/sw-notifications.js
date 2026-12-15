@@ -32,6 +32,39 @@ async function resolveNotificationIcon(rawIcon) {
   return fallback;
 }
 
+async function resolveNotificationBadge(rawBadge, hasCustomIcon) {
+  if (rawBadge === null) {
+    return undefined;
+  }
+  const fallback = hasCustomIcon ? undefined : '/notif-badge.png';
+  if (!rawBadge) {
+    return fallback;
+  }
+  if (rawBadge === '/notif-badge.png') {
+    return '/notif-badge.png';
+  }
+  try {
+    const cached = await caches.match(rawBadge);
+    if (cached && cached.ok) {
+      return rawBadge;
+    }
+  } catch {
+    // ignore cache lookup error
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 800);
+    const res = await fetch(rawBadge, { signal: controller.signal, cache: 'force-cache' });
+    clearTimeout(timer);
+    if (res && res.ok) {
+      return rawBadge;
+    }
+  } catch {
+    // ignore network/timeout errors
+  }
+  return fallback;
+}
+
 self.addEventListener('push', (event) => {
   let payload = {};
   if (event.data) {
@@ -47,19 +80,20 @@ self.addEventListener('push', (event) => {
   const tag = payload.id || `cb-${Date.now()}`;
   const parsedTime = payload.created_at ? Date.parse(payload.created_at) : NaN;
   const timestamp = Number.isFinite(parsedTime) ? parsedTime : Date.now();
+  const hasCustomIcon = Boolean(payload.icon && payload.icon !== '/pwa-192x192.png');
 
   event.waitUntil(
     Promise.all([
       self.registration.getNotifications({ tag }).catch(() => []),
       resolveNotificationIcon(payload.icon),
+      resolveNotificationBadge(payload.badge, hasCustomIcon),
     ])
-      .then(([existing, icon]) => {
+      .then(([existing, icon, badge]) => {
         const alreadyShown =
           Array.isArray(existing) && existing.some((item) => item && item.silent !== true);
-        return self.registration.showNotification(title, {
+        const notifOptions = {
           body,
           icon,
-          badge: '/notif-badge.png',
           tag,
           timestamp,
           renotify: !alreadyShown,
@@ -69,7 +103,11 @@ self.addEventListener('push', (event) => {
           lang: 'ar',
           vibrate: alreadyShown ? undefined : [250, 120, 250],
           data: payload,
-        });
+        };
+        if (badge) {
+          notifOptions.badge = badge;
+        }
+        return self.registration.showNotification(title, notifOptions);
       })
       .catch(() =>
         self.registration.showNotification(title, {

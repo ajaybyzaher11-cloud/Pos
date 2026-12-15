@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../api.ts';
 import type { ChatAvatarSettings, SystemSettings } from '../types.ts';
+import { buildAppIconVariants } from '../utils/logoBadge.ts';
 import { ImageCropperModal } from './ImageCropperModal.tsx';
 import { UserAvatar } from './UserAvatar.tsx';
 
@@ -37,57 +38,6 @@ const TARGET_LABELS: Record<BrandingTarget, string> = {
   group: 'تحديد وقص صورة المجموعة العامة',
   team: 'تحديد وقص صورة طاقم البازار',
 };
-
-async function buildAppIconVariants(
-  mainBlob: Blob
-): Promise<{ icon192: Blob; iconMaskable: Blob }> {
-  const objectUrl = URL.createObjectURL(mainBlob);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('تعذر تجهيز مقاسات أيقونة التطبيق'));
-      el.src = objectUrl;
-    });
-
-    const renderPng = (size: number, padRatio: number, bgHex?: string) =>
-      new Promise<Blob>((resolve, reject) => {
-        const canvas = document.createElement('canvas');
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('تعذر تهيئة أداة تجهيز الأيقونة'));
-          return;
-        }
-        if (bgHex) {
-          ctx.fillStyle = bgHex;
-          ctx.fillRect(0, 0, size, size);
-        }
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        const inset = Math.round(size * padRatio);
-        const drawSize = size - inset * 2;
-        ctx.drawImage(img, inset, inset, drawSize, drawSize);
-        canvas.toBlob(
-          (res) => {
-            if (res) resolve(res);
-            else reject(new Error('تعذر حفظ مقاس أيقونة التطبيق'));
-          },
-          'image/png',
-          0.95
-        );
-      });
-
-    const [icon192, iconMaskable] = await Promise.all([
-      renderPng(192, 0),
-      renderPng(512, 0.08, '#132238'),
-    ]);
-    return { icon192, iconMaskable };
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
-}
 
 export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   systemSettings,
@@ -179,9 +129,12 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
       if (target === 'logo') {
         fd.append('logo', blob, `system-logo.${ext}`);
         try {
-          const { icon192, iconMaskable } = await buildAppIconVariants(blob);
+          const { icon192, iconMaskable, iconBadge } = await buildAppIconVariants(blob);
           fd.append('logo_192', icon192, 'system-logo-192.png');
           fd.append('logo_maskable', iconMaskable, 'system-logo-maskable.png');
+          if (iconBadge) {
+            fd.append('logo_badge', iconBadge, 'system-logo-badge.png');
+          }
         } catch {
           // fallback to single 512x512 upload if offscreen canvas resize is unavailable
         }

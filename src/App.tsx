@@ -96,6 +96,46 @@ type TabId =
   | 'users'
   | 'settings';
 
+function getDismissedStorageKey(userId: number): string {
+  return `cb_dismissed_alerts_${userId}`;
+}
+
+function getAlertDismissKeys(n: LiveNotification): string[] {
+  const keys = [`id:${n.id}`];
+  if (n.ref_id !== undefined && n.ref_id !== null) {
+    if (n.kind === 'LOW_STOCK') {
+      keys.push(`low:${n.ref_id}:${n.created_at}`);
+    } else {
+      keys.push(`ref:${n.kind}:${n.ref_id}`);
+    }
+  }
+  return keys;
+}
+
+function loadDismissedAlertKeys(userId: number): Set<string> {
+  try {
+    const raw = localStorage.getItem(getDismissedStorageKey(userId));
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((item): item is string => typeof item === 'string'));
+    }
+  } catch {
+    // ignore storage parse failure
+  }
+  return new Set();
+}
+
+function saveDismissedAlertKeys(userId: number, keys: Set<string>): void {
+  try {
+    const arr = Array.from(keys);
+    const trimmed = arr.length > 400 ? arr.slice(arr.length - 400) : arr;
+    localStorage.setItem(getDismissedStorageKey(userId), JSON.stringify(trimmed));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export default function App() {
   const [checkingBootstrap, setCheckingBootstrap] = useState(true);
   const [needsBootstrap, setNeedsBootstrap] = useState(false);
@@ -166,7 +206,12 @@ export default function App() {
   const [chatSignal, setChatSignal] = useState(0);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const notifContainerRef = useRef<HTMLDivElement | null>(null);
   const knownNotifIdsRef = useRef<Set<string>>(new Set());
+  const dismissedAlertsRef = useRef<{ userId: number | null; keys: Set<string> }>({
+    userId: null,
+    keys: new Set(),
+  });
   const alertsInitializedRef = useRef<boolean>(false);
 
   useEffect(() => {
@@ -316,13 +361,64 @@ export default function App() {
     []
   );
 
+  const getDismissedKeySet = useCallback((userId: number): Set<string> => {
+    if (dismissedAlertsRef.current.userId !== userId) {
+      dismissedAlertsRef.current = {
+        userId,
+        keys: loadDismissedAlertKeys(userId),
+      };
+    }
+    return dismissedAlertsRef.current.keys;
+  }, []);
+
+  const isAlertDismissed = useCallback(
+    (n: LiveNotification, userId: number): boolean => {
+      const dismissedSet = getDismissedKeySet(userId);
+      return getAlertDismissKeys(n).some((k) => dismissedSet.has(k));
+    },
+    [getDismissedKeySet]
+  );
+
+  const dismissAlertItems = useCallback(
+    (items: LiveNotification[], userId: number) => {
+      if (items.length === 0) return;
+      const dismissedSet = getDismissedKeySet(userId);
+      const removedIds = new Set<string>();
+      const removedRefKeys = new Set<string>();
+      for (const item of items) {
+        removedIds.add(item.id);
+        for (const k of getAlertDismissKeys(item)) {
+          dismissedSet.add(k);
+          removedRefKeys.add(k);
+        }
+      }
+      saveDismissedAlertKeys(userId, dismissedSet);
+      setNotifications((prev) =>
+        prev.filter(
+          (x) => !removedIds.has(x.id) && !getAlertDismissKeys(x).some((k) => removedRefKeys.has(k))
+        )
+      );
+      setToasts((prev) =>
+        prev.filter(
+          (x) => !removedIds.has(x.id) && !getAlertDismissKeys(x).some((k) => removedRefKeys.has(k))
+        )
+      );
+    },
+    [getDismissedKeySet]
+  );
+
   const applyAlertsPayload = useCallback((r: AlertsResponse, currentUser: PublicUser): LiveNotification[] => {
     setChatUnread(r.chat_unread ?? { total_unread: 0, group_unread: 0, by_peer: {} });
     setUnseenDamageCount(r.unseen_damage_count ?? 0);
-    const incomingAlerts = r.alerts ?? [];
+    const incomingAlerts = (r.alerts ?? []).filter((item) => !isAlertDismissed(item, currentUser.id));
 
     setNotifications((prev) => {
-      const livePushOnly = prev.filter((n) => !n.id.startsWith('active-') && !n.id.startsWith('act-'));
+      const livePushOnly = prev.filter(
+        (n) =>
+          !n.id.startsWith('active-') &&
+          !n.id.startsWith('act-') &&
+          !isAlertDismissed(n, currentUser.id)
+      );
       const merged = [...incomingAlerts, ...livePushOnly];
       const seen = new Set<string>();
       return merged
@@ -366,7 +462,7 @@ export default function App() {
       savePresentedNotifIds(currentUser.id, knownNotifIdsRef.current);
     }
     return newlyArrived;
-  }, []);
+  }, [isAlertDismissed]);
 
   const loadAllData = useCallback(
     async (currentUser: PublicUser, scopes?: string[]) => {
@@ -506,6 +602,7 @@ export default function App() {
 
   const handleLogout = useCallback((notice?: string) => {
     knownNotifIdsRef.current.clear();
+    dismissedAlertsRef.current = { userId: null, keys: new Set() };
     alertsInitializedRef.current = false;
     setAuthToken(null);
     setToken(null);
@@ -605,7 +702,7 @@ export default function App() {
             }
           } else if (msg.type === 'notification' && msg.notification) {
             const notif = msg.notification;
-            if (knownNotifIdsRef.current.has(notif.id)) {
+            if (isAlertDismissed(notif, user.id) || knownNotifIdsRef.current.has(notif.id)) {
               return;
             }
             knownNotifIdsRef.current.add(notif.id);
@@ -643,7 +740,29 @@ export default function App() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       wsRef.current?.close();
     };
-  }, [user, token, loadAllData, handleLogout, presentLiveNotifications]);
+  }, [user, token, loadAllData, handleLogout, presentLiveNotifications, isAlertDismissed]);
+
+  useEffect(() => {
+    if (!notifOpen) return;
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      const container = notifContainerRef.current;
+      if (!container) return;
+      if (e.target instanceof Node && !container.contains(e.target)) {
+        setNotifOpen(false);
+      }
+    };
+    const handleEscapeKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setNotifOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    document.addEventListener('keydown', handleEscapeKey);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+      document.removeEventListener('keydown', handleEscapeKey);
+    };
+  }, [notifOpen]);
 
   // Reliable fallback polling & tab wake-up sync so Admin & team never miss sales/returns/damage even if WebSocket drops or is unsupported
   useEffect(() => {
@@ -870,7 +989,12 @@ export default function App() {
     (n: LiveNotification) => {
       setNotifOpen(false);
       setMobileMenuOpen(false);
-      setToasts((prev) => prev.filter((t) => t.id !== n.id));
+      if (user) {
+        dismissAlertItems([n], user.id);
+      } else {
+        setNotifications((prev) => prev.filter((x) => x.id !== n.id));
+        setToasts((prev) => prev.filter((t) => t.id !== n.id));
+      }
 
       if (n.kind === 'CHAT') {
         if (n.peer_id !== undefined) {
@@ -905,9 +1029,6 @@ export default function App() {
       ) {
         setInvoicesSubTab('returns');
         setActiveTab(isAdmin ? 'invoices' : 'returns_damage');
-        if (n.kind === 'RETURN_COMPLETED' || n.kind === 'RETURN_REJECTED') {
-          setNotifications((prev) => prev.filter((x) => x.id !== n.id));
-        }
         return;
       }
 
@@ -922,7 +1043,7 @@ export default function App() {
         );
       }
     },
-    [isAdmin, user]
+    [isAdmin, user, dismissAlertItems]
   );
 
   // Sync Web Push subscription automatically when already granted & handle OS notification deep-links
@@ -1515,7 +1636,7 @@ export default function App() {
               </button>
             )}
 
-            <div className="relative">
+            <div className="relative" ref={notifContainerRef}>
               <button
                 type="button"
                 onClick={() => setNotifOpen((o) => !o)}
@@ -1538,6 +1659,9 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => {
+                          if (user) {
+                            dismissAlertItems(notifications, user.id);
+                          }
                           setNotifications([]);
                           void apiFetch('/api/alerts/clear', { method: 'POST' }).catch(() => {});
                         }}

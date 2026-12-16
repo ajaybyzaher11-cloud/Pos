@@ -7,6 +7,7 @@ import type {
   SuperAdminInvoiceCommission,
   SuperAdminProfitSummary,
 } from '../types.ts';
+import { getActiveBazaarName } from './branding.ts';
 
 interface ComputedRow extends SuperAdminCurrencyBreakdown {
   effective_rate: number | null;
@@ -253,13 +254,15 @@ export async function downloadSuperAdminPdfReport(options: {
   const reportTypeLabel = summary.report_type_label || 'تقرير مالي';
   const periodValue = summary.period_value || summary.scope_label;
 
+  const bazaarName = getActiveBazaarName();
   // --- Header Banner (Req 4: التقرير المالي + نوع الفترة المختارة بوضوح للمقارنة) ---
   drawRect(MARGIN, y, CONTENT_W, 128, '#132238');
   drawRect(MARGIN, y + 122, CONTENT_W, 6, '#C89B3C');
-  drawText('بازار كليوباترا — التقرير المالي', PAGE_W - MARGIN - 24, y + 36, {
+  drawText(`${bazaarName} — التقرير المالي`, PAGE_W - MARGIN - 24, y + 36, {
     size: 30,
     weight: '700',
     color: '#FFFFFF',
+    maxWidth: CONTENT_W - 48,
   });
   drawText(
     `نوع التقرير: ${reportTypeLabel} (${periodValue})`,
@@ -909,7 +912,7 @@ export async function downloadSuperAdminPdfReport(options: {
     pCtx.textAlign = 'center';
     pCtx.direction = 'rtl';
     pCtx.fillText(
-      `بازار كليوباترا — التقرير المالي  |  ${reportTypeLabel} (${periodValue})  |  صفحة ${idx + 1} من ${totalPages}`,
+      `${bazaarName} — التقرير المالي  |  ${reportTypeLabel} (${periodValue})  |  صفحة ${idx + 1} من ${totalPages}`,
       PAGE_W / 2,
       PAGE_H - 42
     );
@@ -927,8 +930,8 @@ export async function downloadSuperAdminPdfReport(options: {
       : (summary.period_value || new Date().toISOString().slice(0, 10)).replace(/[^a-zA-Z0-9_-]/g, '');
   const filename =
     periodSlug === 'total'
-      ? 'cleopatra-bazaar-total-report.pdf'
-      : `cleopatra-bazaar-${periodSlug}-${safeVal}.pdf`;
+      ? 'bazaar-total-report.pdf'
+      : `bazaar-${periodSlug}-${safeVal}.pdf`;
   pdf.save(filename);
 }
 
@@ -1043,14 +1046,16 @@ export async function downloadAdminCommissionPdfReport(options: {
     y += 54;
   };
 
+  const bazaarName = getActiveBazaarName();
   const periodLabel = report.period_label || report.date;
 
   drawRect(MARGIN, y, CONTENT_W, 128, '#132238');
   drawRect(MARGIN, y + 122, CONTENT_W, 6, '#C89B3C');
-  drawText('بازار كليوباترا — تقرير المبيعات والعمولات', PAGE_W - MARGIN - 24, y + 36, {
+  drawText(`${bazaarName} — تقرير المبيعات والعمولات`, PAGE_W - MARGIN - 24, y + 36, {
     size: 28,
     weight: '700',
     color: '#FFFFFF',
+    maxWidth: CONTENT_W - 48,
   });
   drawText(
     `الفترة: ${periodLabel}${sellerFilterName ? `  ·  البائع: ${sellerFilterName}` : ''}`,
@@ -1215,7 +1220,7 @@ export async function downloadAdminCommissionPdfReport(options: {
     pCtx.textAlign = 'center';
     pCtx.direction = 'rtl';
     pCtx.fillText(
-      `بازار كليوباترا — ${periodLabel}  |  صفحة ${idx + 1} من ${totalPages}`,
+      `${bazaarName} — ${periodLabel}  |  صفحة ${idx + 1} من ${totalPages}`,
       PAGE_W / 2,
       PAGE_H - 42
     );
@@ -1226,5 +1231,5 @@ export async function downloadAdminCommissionPdfReport(options: {
   });
 
   const safeVal = periodLabel.replace(/[^\w\u0600-\u06FF-]+/g, '-');
-  pdf.save(`cleopatra-bazaar-report-${safeVal}.pdf`);
+  pdf.save(`bazaar-report-${safeVal}.pdf`);
 }

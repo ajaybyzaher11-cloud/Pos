@@ -18,6 +18,7 @@ import type {
 
 interface InvoicesReturnsDamageViewProps {
   user: PublicUser;
+  bazaarName?: string;
   initialSubTab?: 'invoices' | 'supplier_invoices' | 'returns' | 'damage';
   todayOnlyDefault?: boolean;
   openReturnSignal?: number;
@@ -57,6 +58,7 @@ function playScanBeep(success: boolean) {
 
 export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps> = ({
   user,
+  bazaarName,
   initialSubTab = 'invoices',
   todayOnlyDefault = false,
   openReturnSignal = 0,
@@ -73,6 +75,13 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
   const isAdmin = user.role === 'SUPER_ADMIN' || user.role === 'ADMIN';
   const canReturn = isAdmin || user.custom_permissions.can_request_return;
   const canDamage = isAdmin || user.custom_permissions.can_report_damage;
+  const invoicePrintOpts = useMemo(
+    () => ({
+      bazaarName,
+      language: (user.role === 'SELLER' ? 'en' : 'ar') as 'en' | 'ar',
+    }),
+    [bazaarName, user.role]
+  );
 
   const [subTab, setSubTab] = useState<'invoices' | 'supplier_invoices' | 'returns' | 'damage'>(initialSubTab);
   const [todayOnly, setTodayOnly] = useState<boolean>(todayOnlyDefault);
@@ -721,7 +730,7 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
                           <button
                             type="button"
                             onClick={() =>
-                              void printSalesInvoice(inv).catch((err) =>
+                              void printSalesInvoice(inv, invoicePrintOpts).catch((err) =>
                                 setError(err instanceof Error ? err.message : 'تعذر الطباعة')
                               )
                             }
@@ -733,7 +742,7 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
                           <button
                             type="button"
                             onClick={() =>
-                              void downloadSalesInvoicePdf(inv).catch((err) =>
+                              void downloadSalesInvoicePdf(inv, invoicePrintOpts).catch((err) =>
                                 setError(err instanceof Error ? err.message : 'تعذر تحميل PDF')
                               )
                             }

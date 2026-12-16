@@ -61,7 +61,6 @@
   #cb-print-sheet {
     display: block !important;
     width: 100%;
-    direction: rtl;
     background: #ffffff;
     color: #132238;
   }

@@ -42,6 +42,7 @@ import { PosView } from './components/PosView.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
 import { SuppliersView } from './components/SuppliersView.tsx';
+import { setActiveBazaarName } from './utils/branding.ts';
 import { AvatarSettingsModal, UserAvatar, type AvatarModalTarget } from './components/UserAvatar.tsx';
 import { SystemSettingsView } from './components/SystemSettingsView.tsx';
 import { UsersView } from './components/UsersView.tsx';
@@ -296,6 +297,7 @@ export default function App() {
 
   useEffect(() => {
     const resolvedName = systemSettings.system_name?.trim() || 'بازار كليوباترا';
+    setActiveBazaarName(resolvedName);
     const resolvedLogo = systemSettings.system_logo_url ?? null;
     const resolvedBadge = resolvedLogo ? (systemSettings.system_logo_badge_url ?? null) : null;
     systemBrandingRef.current = {
@@ -2135,6 +2137,7 @@ export default function App() {
           {activeTab === 'pos' && (
             <PosView
               user={user}
+              bazaarName={systemSettings.system_name}
               products={products}
               nextInvoiceNumber={nextInvoiceNumber}
               onRefresh={() => loadAllData(user)}
@@ -2178,6 +2181,7 @@ export default function App() {
           {isInvoicesSection && (
             <InvoicesReturnsDamageView
               user={user}
+              bazaarName={systemSettings.system_name}
               initialSubTab={invoicesSubTab}
               todayOnlyDefault={activeTab === 'today_sales'}
               openReturnSignal={openReturnSignal}

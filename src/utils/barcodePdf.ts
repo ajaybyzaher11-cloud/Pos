@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { formatMoney } from '../api.ts';
 import type { ProductAdmin, ProductSeller } from '../types.ts';
+import { getActiveBazaarName } from './branding.ts';
 
 export interface EncodedBarcode {
   bars: Array<{ x: number; w: number }>;
@@ -39,7 +40,7 @@ export async function downloadBarcodeLabelsPdf(options: {
   });
 
   const totalPages = Math.ceil(safeCopies / PER_PAGE);
-  const categoryText = `بازار كليوباترا · ${product.category || 'عام'}`;
+  const categoryText = `${getActiveBazaarName()} · ${product.category || 'عام'}`;
   const skuText = product.sku || `CB-${String(product.id).padStart(4, '0')}`;
   const priceText = `أقل سعر: ${formatMoney(product.min_selling_price, 'ج.م')}`;
 
@@ -121,5 +122,5 @@ export async function downloadBarcodeLabelsPdf(options: {
   }
 
   const safeSku = skuText.replace(/[^a-zA-Z0-9_-]/g, '');
-  pdf.save(`cleopatra-barcode-${safeSku || product.id}-${safeCopies}.pdf`);
+  pdf.save(`barcode-${safeSku || product.id}-${safeCopies}.pdf`);
 }

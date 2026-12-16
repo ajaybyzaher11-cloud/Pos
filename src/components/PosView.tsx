@@ -8,6 +8,7 @@ import type { Invoice, ProductAdmin, ProductSeller, PublicUser } from '../types.
 
 interface PosViewProps {
   user: PublicUser;
+  bazaarName?: string;
   products: (ProductAdmin | ProductSeller)[];
   nextInvoiceNumber: number;
   onRefresh: () => Promise<void>;
@@ -60,6 +61,7 @@ function playScanBeep(success: boolean) {
 
 export const PosView: React.FC<PosViewProps> = ({
   user,
+  bazaarName,
   products,
   nextInvoiceNumber,
   onRefresh,
@@ -90,6 +92,13 @@ export const PosView: React.FC<PosViewProps> = ({
   const canSell = user.role !== 'SELLER' || user.custom_permissions.can_sell;
   const canReturn = user.role !== 'SELLER' || user.custom_permissions.can_request_return;
   const canDamage = user.role !== 'SELLER' || user.custom_permissions.can_report_damage;
+  const invoicePrintOpts = useMemo(
+    () => ({
+      bazaarName,
+      language: (user.role === 'SELLER' ? 'en' : 'ar') as 'en' | 'ar',
+    }),
+    [bazaarName, user.role]
+  );
 
   const activeCurrency = useMemo(() => {
     if (currencyChoice === 'جنيه مصري') return { name: 'جنيه مصري', symbol: 'ج.م' };
@@ -713,7 +722,7 @@ export const PosView: React.FC<PosViewProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      void printSalesInvoice(lastSavedInvoice).catch((err) =>
+                      void printSalesInvoice(lastSavedInvoice, invoicePrintOpts).catch((err) =>
                         setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'تعذر الطباعة' })
                       )
                     }
@@ -725,7 +734,7 @@ export const PosView: React.FC<PosViewProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      void downloadSalesInvoicePdf(lastSavedInvoice).catch((err) =>
+                      void downloadSalesInvoicePdf(lastSavedInvoice, invoicePrintOpts).catch((err) =>
                         setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'تعذر تحميل PDF' })
                       )
                     }
@@ -751,7 +760,7 @@ export const PosView: React.FC<PosViewProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      void printSalesInvoice(lastSavedInvoice).catch((err) =>
+                      void printSalesInvoice(lastSavedInvoice, invoicePrintOpts).catch((err) =>
                         setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'تعذر الطباعة' })
                       )
                     }
@@ -763,7 +772,7 @@ export const PosView: React.FC<PosViewProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      void downloadSalesInvoicePdf(lastSavedInvoice).catch((err) =>
+                      void downloadSalesInvoicePdf(lastSavedInvoice, invoicePrintOpts).catch((err) =>
                         setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'تعذر تحميل PDF' })
                       )
                     }

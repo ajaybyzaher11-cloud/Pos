@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { FileDown, Printer, X } from 'lucide-react';
 import { formatMoney } from '../api.ts';
 import { downloadBarcodeLabelsPdf } from '../utils/barcodePdf.ts';
+import { getActiveBazaarName } from '../utils/branding.ts';
 import { executeSmartPrint } from '../utils/printSheet.ts';
 import type { ProductAdmin, ProductSeller } from '../types.ts';
 
@@ -169,6 +170,8 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({ product, o
       .join('');
     const svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${encoded.totalWidth} 50" style="width:100%;height:42px;display:block;background:#fff;" shape-rendering="crispEdges"><g fill="#111827">${svgRects}</g></svg>`;
 
+    const bazaarName = getActiveBazaarName();
+    const safeBazaar = escapeHtml(bazaarName);
     const safeName = escapeHtml(product.name);
     const safeCat = escapeHtml(product.category || 'عام');
     const safeSku = escapeHtml(product.sku || `CB-${String(product.id).padStart(4, '0')}`);
@@ -177,7 +180,7 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({ product, o
 
     const singleLabelHtml = `
       <div class="label-card">
-        <div class="bazaar">بازار كليوباترا · ${safeCat}</div>
+        <div class="bazaar"><bdi>${safeBazaar}</bdi> · ${safeCat}</div>
         <div class="title">${safeName}</div>
         <div class="barcode-wrap">${svgMarkup}</div>
         <div class="code-row">
@@ -292,7 +295,7 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({ product, o
 
         <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4">
           <div className="border border-dashed border-[#C89B3C] rounded-xl p-4 bg-[#FAF8F3] text-center space-y-1.5">
-            <div className="text-[11px] text-slate-500">بازار كليوباترا · {product.category || 'عام'}</div>
+            <div className="text-[11px] text-slate-500">{getActiveBazaarName()} · {product.category || 'عام'}</div>
             <div className="text-sm font-bold text-[#132238]">{product.name}</div>
             <div className="bg-white border border-[#E5E1D8] rounded-lg px-3 py-2 flex flex-col items-center">
               <BarcodeSvg value={barcodeValue} />

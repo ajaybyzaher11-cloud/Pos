@@ -6,6 +6,7 @@ import {
   downloadSuperAdminPdfReport,
 } from './pdfReport.ts';
 import { executeSmartPrint } from './printSheet.ts';
+import { getActiveBazaarName } from './branding.ts';
 
 function escapeHtml(raw: string): string {
   return raw
@@ -424,9 +425,11 @@ export async function printSuperAdminReport(options: {
           </tbody>
         </table>`;
 
+  const bazaarName = getActiveBazaarName();
+  const safeBazaar = `<bdi>${escapeHtml(bazaarName)}</bdi>`;
   const htmlBody = `
     <div class="header">
-      <h1>بازار كليوباترا — التقرير المالي</h1>
+      <h1>${safeBazaar} — التقرير المالي</h1>
       <div class="period">نوع التقرير: ${escapeHtml(summary.report_type_label)} (${escapeHtml(summary.period_value)})${
         sellerFilterName ? ` · البائع: ${escapeHtml(sellerFilterName)}` : ''
       }</div>
@@ -469,12 +472,12 @@ export async function printSuperAdminReport(options: {
     }
 
     <div class="footer-note">
-      بازار كليوباترا — ${escapeHtml(summary.report_type_label)} (${escapeHtml(summary.period_value)})
+      ${safeBazaar} — ${escapeHtml(summary.report_type_label)} (${escapeHtml(summary.period_value)})
     </div>
   `;
 
   await executeSmartPrint({
-    title: `تقرير بازار كليوباترا — ${summary.period_value}`,
+    title: `تقرير ${bazaarName} — ${summary.period_value}`,
     htmlBody,
     rawStyles: PRINT_STYLES,
     onDownloadPdf: () =>
@@ -522,9 +525,11 @@ export async function printAdminCommissionReport(options: {
   const periodLabel = report.period_label || report.date;
   const totalPieces = report.sellers.reduce((acc, s) => acc + s.items_sold, 0);
 
+  const bazaarName = getActiveBazaarName();
+  const safeBazaar = `<bdi>${escapeHtml(bazaarName)}</bdi>`;
   const htmlBody = `
     <div class="header">
-      <h1>بازار كليوباترا — تقرير المبيعات والعمولات</h1>
+      <h1>${safeBazaar} — تقرير المبيعات والعمولات</h1>
       <div class="period">الفترة: ${escapeHtml(periodLabel)}${
         sellerFilterName ? ` · البائع: ${escapeHtml(sellerFilterName)}` : ''
       }</div>
@@ -721,12 +726,12 @@ export async function printAdminCommissionReport(options: {
     }
 
     <div class="footer-note">
-      بازار كليوباترا — ${escapeHtml(periodLabel)}
+      ${safeBazaar} — ${escapeHtml(periodLabel)}
     </div>
   `;
 
   await executeSmartPrint({
-    title: `تقرير مبيعات بازار كليوباترا — ${periodLabel}`,
+    title: `تقرير مبيعات ${bazaarName} — ${periodLabel}`,
     htmlBody,
     rawStyles: PRINT_STYLES,
     onDownloadPdf: () =>

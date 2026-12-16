@@ -23,13 +23,13 @@ function scopePreviewStyles(rawStyles: string): string {
   return clean;
 }
 
-export function runTopLevelPrint(htmlBody: string, rawStyles: string): void {
+export function runTopLevelPrint(htmlBody: string, rawStyles: string, dir: 'rtl' | 'ltr' = 'rtl'): void {
   const existing = document.getElementById('cb-print-sheet');
   if (existing) existing.remove();
 
   const sheet = document.createElement('div');
   sheet.id = 'cb-print-sheet';
-  sheet.dir = 'rtl';
+  sheet.dir = dir;
 
   const styleEl = document.createElement('style');
   styleEl.textContent = stripOuterStyleTags(rawStyles).replace(/\bbody\b/g, '#cb-print-sheet');
@@ -57,6 +57,7 @@ export function showPrintPreviewOverlay(options: {
   title: string;
   htmlBody: string;
   rawStyles: string;
+  dir?: 'rtl' | 'ltr';
   autoSavedPdf?: boolean;
   onDownloadPdf?: () => Promise<void>;
 }): void {
@@ -107,7 +108,7 @@ export function showPrintPreviewOverlay(options: {
   nativePrintBtn.style.cssText =
     'background:#ffffff;color:#132238;border:none;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;';
   nativePrintBtn.onclick = () => {
-    runTopLevelPrint(options.htmlBody, options.rawStyles);
+    runTopLevelPrint(options.htmlBody, options.rawStyles, options.dir ?? 'rtl');
   };
   actions.appendChild(nativePrintBtn);
 
@@ -137,6 +138,7 @@ export function showPrintPreviewOverlay(options: {
 
   const docBox = document.createElement('div');
   docBox.className = 'cb-preview-doc';
+  docBox.dir = options.dir ?? 'rtl';
   docBox.style.cssText =
     'background:#ffffff;border:1px solid #E5E1D8;border-radius:10px;padding:16px;max-width:740px;margin:0 auto;';
 
@@ -163,11 +165,13 @@ export async function executeSmartPrint(options: {
   title: string;
   htmlBody: string;
   rawStyles: string;
+  dir?: 'rtl' | 'ltr';
   onDownloadPdf?: () => Promise<void>;
 }): Promise<void> {
+  const docDir = options.dir ?? 'rtl';
   if (!isMobileOrEmbedded()) {
     try {
-      runTopLevelPrint(options.htmlBody, options.rawStyles);
+      runTopLevelPrint(options.htmlBody, options.rawStyles, docDir);
       return;
     } catch {
       // fall through to preview + PDF below
@@ -188,6 +192,7 @@ export async function executeSmartPrint(options: {
     title: options.title,
     htmlBody: options.htmlBody,
     rawStyles: options.rawStyles,
+    dir: docDir,
     autoSavedPdf,
     onDownloadPdf: options.onDownloadPdf,
   });

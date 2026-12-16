@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { formatDateTime, formatMoney } from '../api.ts';
 import type { SupplierItem, SupplierOrderItem } from '../types.ts';
+import { getActiveBazaarName } from './branding.ts';
 import { executeSmartPrint } from './printSheet.ts';
 
 function escapeHtml(raw: string): string {
@@ -126,12 +127,14 @@ export async function downloadSupplierOrderPdf(order: SupplierOrderItem): Promis
   let y = MARGIN;
   const statusLabel = order.status === 'RECEIVED' ? 'تم الاستلام' : 'طلبية قيد الانتظار';
 
+  const bazaarName = getActiveBazaarName();
   drawRect(MARGIN, y, CONTENT_W, 130, '#132238');
   drawRect(MARGIN, y + 124, CONTENT_W, 6, '#C89B3C');
-  drawText('بازار كليوباترا — فاتورة شراء وتوريد بضاعة', PAGE_W - MARGIN - 24, y + 38, {
+  drawText(`${bazaarName} — فاتورة شراء وتوريد بضاعة`, PAGE_W - MARGIN - 24, y + 38, {
     size: 28,
     weight: '700',
     color: '#FFFFFF',
+    maxWidth: CONTENT_W - 48,
   });
   drawText(`رقم السند: #SUP-${order.id}  ·  الحالة: ${statusLabel}`, PAGE_W - MARGIN - 24, y + 78, {
     size: 18,
@@ -223,7 +226,7 @@ export async function downloadSupplierOrderPdf(order: SupplierOrderItem): Promis
     drawText(k.value, cx + kpiW - 16, y + 72, { size: 24, weight: '700', color: k.color });
   });
 
-  drawText('بازار كليوباترا — مستند توريد بضاعة رسمي', PAGE_W / 2, PAGE_H - 44, {
+  drawText(`${bazaarName} — مستند توريد بضاعة رسمي`, PAGE_W / 2, PAGE_H - 44, {
     size: 14,
     color: '#64748B',
     align: 'center',
@@ -231,7 +234,7 @@ export async function downloadSupplierOrderPdf(order: SupplierOrderItem): Promis
 
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
   pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 0, 210, 297, undefined, 'FAST');
-  pdf.save(`cleopatra-supplier-order-${order.id}.pdf`);
+  pdf.save(`supplier-order-${order.id}.pdf`);
 }
 
 export async function downloadSupplierStatementPdf(
@@ -301,13 +304,15 @@ export async function downloadSupplierStatementPdf(
     ctx.restore();
   };
 
+  const bazaarName = getActiveBazaarName();
   // Header
   drawRect(MARGIN, y, CONTENT_W, 130, '#132238');
   drawRect(MARGIN, y + 124, CONTENT_W, 6, '#C89B3C');
-  drawText('بازار كليوباترا — كشف حساب مورد / تاجر', PAGE_W - MARGIN - 24, y + 38, {
+  drawText(`${bazaarName} — كشف حساب مورد / تاجر`, PAGE_W - MARGIN - 24, y + 38, {
     size: 28,
     weight: '700',
     color: '#FFFFFF',
+    maxWidth: CONTENT_W - 48,
   });
   drawText(
     `${supplier.name}${supplier.specialty ? `  ·  ${supplier.specialty}` : ''}`,
@@ -413,7 +418,7 @@ export async function downloadSupplierStatementPdf(
     pCtx.textAlign = 'center';
     pCtx.direction = 'rtl';
     pCtx.fillText(
-      `بازار كليوباترا — كشف حساب ${supplier.name}  |  صفحة ${idx + 1} من ${pages.length}`,
+      `${bazaarName} — كشف حساب ${supplier.name}  |  صفحة ${idx + 1} من ${pages.length}`,
       PAGE_W / 2,
       PAGE_H - 42
     );
@@ -423,14 +428,16 @@ export async function downloadSupplierStatementPdf(
     pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 0, 210, 297, undefined, 'FAST');
   });
 
-  pdf.save(`cleopatra-supplier-statement-${supplier.id}.pdf`);
+  pdf.save(`supplier-statement-${supplier.id}.pdf`);
 }
 
 export async function printSupplierOrderInvoice(order: SupplierOrderItem): Promise<void> {
+  const bazaarName = getActiveBazaarName();
+  const safeBazaar = `<bdi>${escapeHtml(bazaarName)}</bdi>`;
   const statusLabel = order.status === 'RECEIVED' ? 'تم الاستلام' : 'طلبية قيد الانتظار';
   const htmlBody = `
     <div class="header">
-      <h1>بازار كليوباترا — فاتورة شراء وتوريد بضاعة</h1>
+      <h1>${safeBazaar} — فاتورة شراء وتوريد بضاعة</h1>
       <div class="sub">رقم السند: #SUP-${order.id} · الحالة: ${escapeHtml(statusLabel)}</div>
       <div class="meta">تاريخ الطباعة: ${escapeHtml(formatDateTime(new Date().toISOString()))}</div>
     </div>
@@ -479,7 +486,7 @@ export async function printSupplierOrderInvoice(order: SupplierOrderItem): Promi
       </div>
     </div>
 
-    <div class="footer">بازار كليوباترا — مستند توريد بضاعة رسمي</div>
+    <div class="footer">${safeBazaar} — مستند توريد بضاعة رسمي</div>
   `;
 
   await executeSmartPrint({
@@ -494,6 +501,8 @@ export async function printSupplierStatement(
   supplier: SupplierItem,
   orders: SupplierOrderItem[]
 ): Promise<void> {
+  const bazaarName = getActiveBazaarName();
+  const safeBazaar = `<bdi>${escapeHtml(bazaarName)}</bdi>`;
   const rowsHtml =
     orders.length === 0
       ? `<tr><td colspan="7" style="text-align:center;color:#64748B;">لا توجد شحنات مسجلة لهذا التاجر.</td></tr>`
@@ -513,7 +522,7 @@ export async function printSupplierStatement(
 
   const htmlBody = `
     <div class="header">
-      <h1>بازار كليوباترا — كشف حساب مورد / تاجر</h1>
+      <h1>${safeBazaar} — كشف حساب مورد / تاجر</h1>
       <div class="sub">${escapeHtml(supplier.name)}${supplier.specialty ? ` · ${escapeHtml(supplier.specialty)}` : ''}</div>
       <div class="meta">${supplier.phone ? `هاتف: ${escapeHtml(supplier.phone)} · ` : ''}تاريخ الطباعة: ${escapeHtml(formatDateTime(new Date().toISOString()))}</div>
     </div>
@@ -548,7 +557,7 @@ export async function printSupplierStatement(
       <tbody>${rowsHtml}</tbody>
     </table>
 
-    <div class="footer">بازار كليوباترا — كشف حساب الموردين والتجار</div>
+    <div class="footer">${safeBazaar} — كشف حساب الموردين والتجار</div>
   `;
 
   await executeSmartPrint({

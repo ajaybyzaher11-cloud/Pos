@@ -71,8 +71,10 @@ import { buildBadgeBlobFromUrl } from './utils/logoBadge.ts';
 import {
   clearShownOsTags,
   getNotificationPermissionState,
+  precacheNotificationBranding,
   requestAndSubscribePush,
   showOsNotification,
+  showOsNotificationsBatch,
   syncPushSubscription,
   unsubscribePushSubscription,
 } from './utils/pushNotifications.ts';
@@ -333,6 +335,8 @@ export default function App() {
       const versionKey = `${resolvedName}|${resolvedLogo || 'default'}|${resolvedBadge || 'none'}`;
       manifestLink.href = `/api/manifest.webmanifest?v=${encodeURIComponent(versionKey)}`;
     }
+
+    void precacheNotificationBranding(systemBrandingRef.current);
   }, [systemSettings.system_name, systemSettings.system_logo_url, systemSettings.system_logo_badge_url]);
 
   const fetchSystemSettings = useCallback(async () => {
@@ -472,6 +476,7 @@ export default function App() {
       if (incoming.length === 0) return;
       const choice = getUserNotifChoice(currentUser.id);
       const osAllowed = getNotificationPermissionState() === 'granted';
+      const isAppVisible = typeof document !== 'undefined' && document.visibilityState === 'visible';
 
       const showInAppFallback = () => {
         const addedIds = new Set(incoming.slice(0, 3).map((x) => x.id));
@@ -491,17 +496,17 @@ export default function App() {
         }, 7500);
       };
 
-      // Only show in-app banner when OS notifications are NOT active (or explicit fallback).
-      // When OS notifications are allowed, deliver strictly via the device notification system.
-      if (!osAllowed || opts?.forceBanner) {
+      // Always show a floating in-app banner when the user is inside the app (MIUI/Android often suppresses
+      // foreground OS heads-up popups) or when OS notifications are inactive.
+      if (!osAllowed || isAppVisible || opts?.forceBanner) {
         if (choice !== 'declined' || opts?.forceBanner) {
           showInAppFallback();
         }
       }
 
       if (!opts?.skipSound && (choice === 'accepted' || (osAllowed && choice !== 'declined'))) {
-        void showOsNotification(incoming[0], undefined, systemBrandingRef.current).then((shown) => {
-          if (!shown && !opts?.forceBanner) {
+        void showOsNotificationsBatch(incoming, undefined, systemBrandingRef.current).then((shown) => {
+          if (!shown && !opts?.forceBanner && !isAppVisible) {
             showInAppFallback();
           }
         });
@@ -1030,7 +1035,7 @@ export default function App() {
           if (bumpChat) {
             setChatSignal((n) => n + 1);
           }
-        } else if (wsRef.current?.readyState !== WebSocket.OPEN && pollTick % 4 === 0) {
+        } else if (wsRef.current?.readyState !== WebSocket.OPEN && pollTick % 6 === 0) {
           void loadAllData(user, ['products', 'invoices', 'returns', 'notes', 'dashboard']);
         }
       } catch {
@@ -1042,7 +1047,7 @@ export default function App() {
 
     const intervalId = window.setInterval(() => {
       void pollAlertsAndSync();
-    }, 3500);
+    }, 2000);
 
     const onWindowFocus = () => {
       void pollAlertsAndSync();
@@ -2294,8 +2299,17 @@ export default function App() {
               key={t.id}
               className="pointer-events-auto bg-[#132238] text-white border-2 border-[#C89B3C] rounded-2xl p-3.5 shadow-2xl flex items-start justify-between gap-3"
             >
-              <div className="w-8 h-8 rounded-xl bg-[#C89B3C]/20 border border-[#C89B3C]/50 flex items-center justify-center shrink-0 mt-0.5">
-                <BellRing className="w-4 h-4 text-[#E5BD67]" />
+              <div className="w-9 h-9 rounded-xl bg-[#C89B3C]/20 border border-[#C89B3C]/50 flex items-center justify-center shrink-0 mt-0.5 overflow-hidden">
+                {systemSettings.system_logo_url ? (
+                  <img
+                    src={systemSettings.system_logo_url}
+                    alt={systemSettings.system_name}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <BellRing className="w-4 h-4 text-[#E5BD67]" />
+                )}
               </div>
               <button
                 type="button"

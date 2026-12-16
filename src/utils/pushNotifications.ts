@@ -12,6 +12,8 @@ const shownOsTags = new Set<string>();
 const dynamicBadgeReadyIcons = new Set<string>();
 const DYNAMIC_BADGE_PATH = '/api/system/dynamic-badge.png';
 const DYNAMIC_BADGE_CACHE_NAME = 'cb-dynamic-badge-v1';
+const APP_LOGOS_CACHE_NAME = 'cb-app-logos-v1';
+const UNIFIED_NOTIF_TAG = 'cb-bazaar-live';
 
 async function ensureDynamicBadgeUrl(imageUrl: string): Promise<string | undefined> {
   if (dynamicBadgeReadyIcons.has(imageUrl)) return DYNAMIC_BADGE_PATH;
@@ -33,6 +35,54 @@ async function ensureDynamicBadgeUrl(imageUrl: string): Promise<string | undefin
     return undefined;
   } catch {
     return undefined;
+  }
+}
+
+export async function precacheNotificationBranding(branding?: OsNotificationBranding): Promise<void> {
+  if (typeof window === 'undefined') return;
+  const iconUrl = branding?.systemLogoUrl || null;
+  const badgeUrl = branding?.systemLogoBadgeUrl || null;
+  const urls = ['/pwa-192x192.png', '/notif-badge.png', iconUrl, badgeUrl].filter(
+    (u): u is string => typeof u === 'string' && u.startsWith('/')
+  );
+
+  try {
+    if (typeof caches !== 'undefined' && urls.length > 0) {
+      const cache = await caches.open(APP_LOGOS_CACHE_NAME);
+      await Promise.allSettled(
+        urls.map(async (u) => {
+          const hit = await cache.match(u);
+          if (hit && hit.ok) return;
+          const res = await fetch(u, { cache: 'force-cache' });
+          if (res && res.ok) {
+            await cache.put(u, res.clone());
+          }
+        })
+      );
+    }
+  } catch {
+    // ignore cache warm failure
+  }
+
+  if (iconUrl && !badgeUrl) {
+    void ensureDynamicBadgeUrl(iconUrl);
+  }
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const payload = {
+        type: 'PRECACHE_BRANDING',
+        iconUrl: iconUrl || undefined,
+        badgeUrl: badgeUrl || undefined,
+      };
+      navigator.serviceWorker.controller?.postMessage(payload);
+      const reg =
+        (await navigator.serviceWorker.getRegistration('/')) ??
+        (await navigator.serviceWorker.getRegistration());
+      reg?.active?.postMessage(payload);
+    }
+  } catch {
+    // ignore postMessage failure
   }
 }
 
@@ -91,7 +141,7 @@ async function getReadyRegistration(): Promise<ServiceWorkerRegistration | null>
     }
     const readyWithTimeout = await Promise.race<ServiceWorkerRegistration | null>([
       navigator.serviceWorker.ready,
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
     ]);
     if (readyWithTimeout?.active) {
       return readyWithTimeout;
@@ -263,22 +313,70 @@ export interface OsNotificationBranding {
   systemLogoBadgeUrl?: string | null;
 }
 
-export async function showOsNotification(
-  notif: LiveNotification,
+interface CompactNotifEntry {
+  id: string;
+  kind: LiveNotification['kind'];
+  title: string;
+  message: string;
+  peer_id?: number | 'group' | null;
+  created_at: string;
+}
+
+function toCompactNotifEntry(n: LiveNotification): CompactNotifEntry {
+  return {
+    id: String(n.id),
+    kind: n.kind,
+    title: String(n.title || ''),
+    message: String(n.message || ''),
+    peer_id: n.peer_id ?? null,
+    created_at: n.created_at || new Date().toISOString(),
+  };
+}
+
+export async function showOsNotificationsBatch(
+  incomingList: LiveNotification[],
   overrideMode?: NotificationSoundMode,
   branding?: OsNotificationBranding
 ): Promise<boolean> {
   const mode = overrideMode ?? getNotificationSoundMode();
-  if (shownOsTags.has(notif.id)) return true;
+  const freshList = incomingList.filter((n) => n && n.id && !shownOsTags.has(n.id));
+  if (freshList.length === 0) return true;
 
-  shownOsTags.add(notif.id);
-  if (shownOsTags.size > 150) {
-    const oldest = shownOsTags.values().next().value;
-    if (oldest) shownOsTags.delete(oldest);
+  for (const item of freshList) {
+    shownOsTags.add(item.id);
+    if (shownOsTags.size > 150) {
+      const oldest = shownOsTags.values().next().value;
+      if (oldest) shownOsTags.delete(oldest);
+    }
   }
 
   const hasOsNotificationSupport =
     typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted';
+
+  const latest = freshList[0];
+  const reg = hasOsNotificationSupport ? await getReadyRegistration() : null;
+
+  let openNotifs: Notification[] = [];
+  if (reg && 'getNotifications' in reg) {
+    try {
+      openNotifs = await reg.getNotifications();
+    } catch {
+      openNotifs = [];
+    }
+  }
+
+  const unifiedExisting = openNotifs.find((n) => n && n.tag === UNIFIED_NOTIF_TAG);
+  const existingData = (unifiedExisting?.data ?? {}) as {
+    items?: CompactNotifEntry[];
+    seenIds?: string[];
+  };
+  const existingSeenIds = Array.isArray(existingData.seenIds) ? existingData.seenIds.map(String) : [];
+  const unseenInTray = freshList.filter((item) => !existingSeenIds.includes(item.id));
+
+  // If Web Push already displayed every notification in this batch, do not double-chime or re-flash OS popup.
+  if (hasOsNotificationSupport && reg && unseenInTray.length === 0) {
+    return true;
+  }
 
   let inAppSoundPlayed = false;
   if (mode === 'custom') {
@@ -291,8 +389,6 @@ export async function showOsNotification(
     playBuiltInNotifChime();
     inAppSoundPlayed = true;
   } else if (mode === 'device') {
-    // Never play the browser's synthetic chime when OS notifications are permitted;
-    // let the operating system play the device's real notification sound.
     if (!hasOsNotificationSupport) {
       playBuiltInNotifChime();
       inAppSoundPlayed = true;
@@ -308,59 +404,119 @@ export async function showOsNotification(
   const hasCustomLogo = Boolean(branding?.systemLogoUrl);
   const resolvedIcon = branding?.systemLogoUrl || '/pwa-192x192.png';
   const resolvedBadge = hasCustomLogo
-    ? branding?.systemLogoBadgeUrl || (await ensureDynamicBadgeUrl(resolvedIcon))
+    ? branding?.systemLogoBadgeUrl || (await ensureDynamicBadgeUrl(resolvedIcon)) || '/notif-badge.png'
     : '/notif-badge.png';
-  const parsedTime = notif.created_at ? Date.parse(notif.created_at) : NaN;
+  const parsedTime = latest.created_at ? Date.parse(latest.created_at) : NaN;
   const timestamp = Number.isFinite(parsedTime) ? parsedTime : Date.now();
 
-  const options: NotificationOptions & {
-    renotify?: boolean;
-    vibrate?: number[];
-    silent?: boolean;
-    timestamp?: number;
-  } = {
-    body: notif.message,
-    icon: resolvedIcon,
-    ...(resolvedBadge ? { badge: resolvedBadge } : {}),
-    tag: notif.id,
-    timestamp,
-    renotify: true,
-    silent: shouldMuteOsBanner,
-    dir: 'rtl',
-    lang: 'ar',
-    vibrate: mode === 'muted' ? undefined : [250, 120, 250],
-    data: notif,
-  };
+  if (reg && 'showNotification' in reg) {
+    const strayNotifs = openNotifs.filter((n) => n && n.tag !== UNIFIED_NOTIF_TAG);
+    const prevItems = Array.isArray(existingData.items) ? existingData.items : [];
+    const strayItems: CompactNotifEntry[] = strayNotifs.map((n) => {
+      const d = (n.data ?? {}) as Partial<LiveNotification>;
+      const rawTs = (n as Notification & { timestamp?: number }).timestamp;
+      return {
+        id: String(n.tag || d.id || `old-${Date.now()}`),
+        kind: d.kind || 'NOTE',
+        title: String(n.title || ''),
+        message: String(n.body || ''),
+        peer_id: d.peer_id ?? null,
+        created_at: typeof rawTs === 'number' ? new Date(rawTs).toISOString() : new Date().toISOString(),
+      };
+    });
 
-  try {
-    const reg = await getReadyRegistration();
-    if (reg && 'showNotification' in reg) {
-      try {
-        const existing = await reg.getNotifications({ tag: notif.id });
-        if (Array.isArray(existing) && existing.length > 0) {
-          return true;
-        }
-      } catch {
-        // ignore getNotifications failure and continue
-      }
-      await reg.showNotification(notif.title, options);
-      return true;
+    const incomingEntries = unseenInTray.map(toCompactNotifEntry);
+    const mergedItems: CompactNotifEntry[] = [];
+    const idSet = new Set<string>();
+    for (const entry of [...incomingEntries, ...prevItems, ...strayItems]) {
+      if (!entry.id || idSet.has(entry.id)) continue;
+      idSet.add(entry.id);
+      mergedItems.push(entry);
+      if (mergedItems.length >= 5) break;
     }
-  } catch {
-    // fallback to window Notification below
+
+    const seenIds = Array.from(
+      new Set([...unseenInTray.map((x) => x.id), ...existingSeenIds])
+    ).slice(0, 25);
+
+    for (const stray of strayNotifs) {
+      try {
+        stray.close();
+      } catch {
+        // ignore
+      }
+    }
+
+    const displayTitle =
+      mergedItems.length > 1 ? `${latest.title} (+${mergedItems.length - 1})` : latest.title;
+    const displayBody =
+      mergedItems.length > 1
+        ? `${latest.message}\n${mergedItems
+            .slice(1, 4)
+            .map((x) => `• ${x.title}`)
+            .join('\n')}`
+        : latest.message;
+
+    const options: NotificationOptions & {
+      renotify?: boolean;
+      vibrate?: number[];
+      silent?: boolean;
+      timestamp?: number;
+    } = {
+      body: displayBody,
+      icon: resolvedIcon,
+      badge: resolvedBadge,
+      tag: UNIFIED_NOTIF_TAG,
+      timestamp,
+      renotify: true,
+      silent: shouldMuteOsBanner,
+      requireInteraction: false,
+      dir: 'rtl',
+      lang: 'ar',
+      vibrate: shouldMuteOsBanner ? undefined : [250, 120, 250],
+      data: {
+        ...latest,
+        items: mergedItems,
+        seenIds,
+      },
+    };
+
+    try {
+      await reg.showNotification(displayTitle, options);
+      return true;
+    } catch {
+      // fallback to window Notification below
+    }
   }
 
   try {
-    const n = new Notification(notif.title, options);
+    const n = new Notification(latest.title, {
+      body: latest.message,
+      icon: resolvedIcon,
+      badge: resolvedBadge,
+      tag: UNIFIED_NOTIF_TAG,
+      silent: shouldMuteOsBanner,
+      dir: 'rtl',
+      lang: 'ar',
+      data: latest,
+    });
     n.onclick = () => {
       window.focus();
-      window.dispatchEvent(new CustomEvent('cb-notif-click', { detail: notif }));
+      window.dispatchEvent(new CustomEvent('cb-notif-click', { detail: latest }));
       n.close();
     };
     return true;
   } catch {
     return false;
   }
+}
+
+export async function showOsNotification(
+  notif: LiveNotification,
+  overrideMode?: NotificationSoundMode,
+  branding?: OsNotificationBranding
+): Promise<boolean> {
+  return showOsNotificationsBatch([notif], overrideMode, branding);
 }
 
 export async function sendTestOsNotification(

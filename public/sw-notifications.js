@@ -1,10 +1,38 @@
 /* eslint-disable no-restricted-globals */
 const DYNAMIC_BADGE_PATH = '/api/system/dynamic-badge.png';
 const DYNAMIC_BADGE_CACHE_NAME = 'cb-dynamic-badge-v1';
+const APP_LOGOS_CACHE_NAME = 'cb-app-logos-v1';
+const UNIFIED_NOTIF_TAG = 'cb-bazaar-live';
 
 self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'SKIP_WAITING') {
+  if (!event.data) return;
+  if (event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
+    return;
+  }
+  if (event.data.type === 'PRECACHE_BRANDING') {
+    const urls = [event.data.iconUrl, event.data.badgeUrl].filter(
+      (u) => typeof u === 'string' && u.startsWith('/')
+    );
+    if (urls.length > 0) {
+      event.waitUntil(
+        caches
+          .open(APP_LOGOS_CACHE_NAME)
+          .then((cache) =>
+            Promise.allSettled(
+              urls.map(async (u) => {
+                const hit = await cache.match(u);
+                if (hit && hit.ok) return;
+                const res = await fetch(u, { cache: 'force-cache' });
+                if (res && res.ok) {
+                  await cache.put(u, res.clone());
+                }
+              })
+            )
+          )
+          .catch(() => {})
+      );
+    }
   }
 });
 
@@ -25,31 +53,43 @@ self.addEventListener('fetch', (event) => {
   }
 });
 
-async function resolveNotificationIcon(rawIcon) {
-  const fallback = '/pwa-192x192.png';
-  if (!rawIcon || rawIcon === fallback) {
-    return fallback;
-  }
+async function fetchAndCacheLogoAsset(url, timeoutMs) {
+  if (!url) return null;
   try {
-    const cached = await caches.match(rawIcon);
+    const cached = await caches.match(url);
     if (cached && cached.ok) {
-      return rawIcon;
+      return cached;
     }
   } catch {
     // ignore cache lookup error
   }
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 800);
-    const res = await fetch(rawIcon, { signal: controller.signal, cache: 'force-cache' });
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const res = await fetch(url, { signal: controller.signal, cache: 'force-cache' });
     clearTimeout(timer);
     if (res && res.ok) {
-      return rawIcon;
+      try {
+        const cache = await caches.open(APP_LOGOS_CACHE_NAME);
+        await cache.put(url, res.clone());
+      } catch {
+        // ignore cache put error
+      }
+      return res;
     }
   } catch {
-    // fallback immediately to precached app icon so background wakeup never stalls
+    // timeout or offline
   }
-  return fallback;
+  return null;
+}
+
+async function resolveNotificationIcon(rawIcon) {
+  const fallback = '/pwa-192x192.png';
+  if (!rawIcon || rawIcon === fallback) {
+    return fallback;
+  }
+  const hit = await fetchAndCacheLogoAsset(rawIcon, 550);
+  return hit ? rawIcon : fallback;
 }
 
 const dynamicBadgeCache = new Map();
@@ -97,18 +137,18 @@ async function buildDynamicBadgeFromIconUrl(iconUrl) {
     return dynamicBadgeCache.get(iconUrl);
   }
   try {
-    let res = null;
     try {
-      res = await caches.match(iconUrl);
+      const badgeCache = await caches.open(DYNAMIC_BADGE_CACHE_NAME);
+      const existingBadge = await badgeCache.match(DYNAMIC_BADGE_PATH);
+      if (existingBadge && existingBadge.ok) {
+        dynamicBadgeCache.set(iconUrl, DYNAMIC_BADGE_PATH);
+        return DYNAMIC_BADGE_PATH;
+      }
     } catch {
-      res = null;
+      // continue to generate
     }
-    if (!res || !res.ok) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 900);
-      res = await fetch(iconUrl, { signal: controller.signal, cache: 'force-cache' });
-      clearTimeout(timer);
-    }
+
+    const res = await fetchAndCacheLogoAsset(iconUrl, 500);
     if (!res || !res.ok) return undefined;
 
     const blob = await res.blob();
@@ -291,7 +331,17 @@ async function buildDynamicBadgeFromIconUrl(iconUrl) {
     const outCanvas = new OffscreenCanvas(badgeSize, badgeSize);
     const outCtx = outCanvas.getContext('2d');
     if (!outCtx) return undefined;
-    outCtx.drawImage(maskCanvas, minX, minY, cropW, cropH, (badgeSize - drawW) / 2, (badgeSize - drawH) / 2, drawW, drawH);
+    outCtx.drawImage(
+      maskCanvas,
+      minX,
+      minY,
+      cropW,
+      cropH,
+      (badgeSize - drawW) / 2,
+      (badgeSize - drawH) / 2,
+      drawW,
+      drawH
+    );
 
     const outBlob = await outCanvas.convertToBlob({ type: 'image/png' });
     const cache = await caches.open(DYNAMIC_BADGE_CACHE_NAME);
@@ -312,31 +362,39 @@ async function buildDynamicBadgeFromIconUrl(iconUrl) {
   }
 }
 
-async function resolveNotificationBadge(rawBadge, hasCustomIcon, resolvedIconUrl) {
-  if (rawBadge === '/notif-badge.png') {
-    return '/notif-badge.png';
+async function resolveNotificationBadge(rawBadge, hasCustomIcon, rawIconUrl, hasCustomBadge) {
+  if (hasCustomBadge && rawBadge && rawBadge !== '/notif-badge.png') {
+    const hit = await fetchAndCacheLogoAsset(rawBadge, 450);
+    if (hit) return rawBadge;
   }
-  if (rawBadge) {
+  if (hasCustomIcon) {
     try {
-      const cached = await caches.match(rawBadge);
-      if (cached && cached.ok) return rawBadge;
+      const badgeCache = await caches.open(DYNAMIC_BADGE_CACHE_NAME);
+      const cachedDynamic = await badgeCache.match(DYNAMIC_BADGE_PATH);
+      if (cachedDynamic && cachedDynamic.ok) {
+        return DYNAMIC_BADGE_PATH;
+      }
     } catch {
       // ignore
     }
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 800);
-      const res = await fetch(rawBadge, { signal: controller.signal, cache: 'force-cache' });
-      clearTimeout(timer);
-      if (res && res.ok) return rawBadge;
-    } catch {
-      // fallback below
-    }
+    const built = await Promise.race([
+      buildDynamicBadgeFromIconUrl(rawIconUrl),
+      new Promise((resolve) => setTimeout(() => resolve(undefined), 450)),
+    ]);
+    if (built) return built;
   }
-  if (!hasCustomIcon) {
-    return '/notif-badge.png';
-  }
-  return buildDynamicBadgeFromIconUrl(resolvedIconUrl);
+  return '/notif-badge.png';
+}
+
+function buildCompactNotifItem(n) {
+  return {
+    id: String(n?.id || `cb-${Date.now()}`),
+    kind: n?.kind || 'NOTE',
+    title: String(n?.title || 'إشعار جديد'),
+    message: String(n?.message || ''),
+    peer_id: n?.peer_id ?? null,
+    created_at: n?.created_at || new Date().toISOString(),
+  };
 }
 
 self.addEventListener('push', (event) => {
@@ -349,52 +407,119 @@ self.addEventListener('push', (event) => {
     }
   }
 
-  const title = payload.title || 'بازار كليوباترا';
+  const brandName = String(payload.brandName || '').trim() || 'بازار كليوباترا';
+  const title = payload.title || brandName;
   const body = payload.message || 'يوجد إشعار جديد في النظام';
-  const tag = payload.id || `cb-${Date.now()}`;
+  const notifId = String(payload.id || `cb-${Date.now()}`);
   const parsedTime = payload.created_at ? Date.parse(payload.created_at) : NaN;
   const timestamp = Number.isFinite(parsedTime) ? parsedTime : Date.now();
   const hasCustomIcon = Boolean(payload.icon && payload.icon !== '/pwa-192x192.png');
+  const hasCustomBadge =
+    typeof payload.hasCustomBadge === 'boolean'
+      ? payload.hasCustomBadge
+      : Boolean(payload.badge && payload.badge !== '/notif-badge.png');
 
   event.waitUntil(
-    resolveNotificationIcon(payload.icon).then((icon) =>
-      Promise.all([
-        self.registration.getNotifications({ tag }).catch(() => []),
-        resolveNotificationBadge(payload.badge, hasCustomIcon, icon),
-      ]).then(([existing, badge]) => {
-        const alreadyShown =
-          Array.isArray(existing) && existing.some((item) => item && item.silent !== true);
-        const notifOptions = {
-          body,
-          icon,
-          tag,
-          timestamp,
-          renotify: !alreadyShown,
-          silent: alreadyShown,
-          requireInteraction: false,
-          dir: 'rtl',
-          lang: 'ar',
-          vibrate: alreadyShown ? undefined : [250, 120, 250],
-          data: payload,
-        };
-        if (badge) {
-          notifOptions.badge = badge;
+    Promise.all([
+      resolveNotificationIcon(payload.icon),
+      resolveNotificationBadge(payload.badge, hasCustomIcon, payload.icon, hasCustomBadge),
+      self.registration.getNotifications().catch(() => []),
+    ])
+      .then(async ([icon, badge, openNotifs]) => {
+        const unifiedExisting = Array.isArray(openNotifs)
+          ? openNotifs.find((n) => n && n.tag === UNIFIED_NOTIF_TAG)
+          : null;
+        const strayNotifs = Array.isArray(openNotifs)
+          ? openNotifs.filter((n) => n && n.tag !== UNIFIED_NOTIF_TAG)
+          : [];
+
+        const prevData = (unifiedExisting && unifiedExisting.data) || {};
+        const prevSeen = Array.isArray(prevData.seenIds) ? prevData.seenIds.map(String) : [];
+        if (prevSeen.includes(notifId)) {
+          return undefined;
         }
-        return self.registration.showNotification(title, notifOptions);
-      })
-    )
-      .catch(() =>
-        self.registration.showNotification(title, {
-          body,
-          icon: '/pwa-192x192.png',
-          tag: `cb-fb-${Date.now()}`,
+
+        const prevItems = Array.isArray(prevData.items) ? prevData.items : [];
+        const strayItems = strayNotifs.map((n) =>
+          buildCompactNotifItem({
+            id: n.tag || (n.data && n.data.id) || `old-${Date.now()}`,
+            kind: n.data && n.data.kind,
+            title: n.title,
+            message: n.body,
+            peer_id: n.data && n.data.peer_id,
+            created_at: n.timestamp ? new Date(n.timestamp).toISOString() : undefined,
+          })
+        );
+
+        const latestItem = buildCompactNotifItem({
+          ...payload,
+          id: notifId,
+          title,
+          message: body,
+        });
+
+        const mergedItems = [];
+        const idSet = new Set();
+        for (const item of [latestItem, ...prevItems, ...strayItems]) {
+          if (!item || !item.id || idSet.has(item.id)) continue;
+          idSet.add(item.id);
+          mergedItems.push(item);
+          if (mergedItems.length >= 5) break;
+        }
+
+        const seenIds = Array.from(new Set([notifId, ...prevSeen])).slice(0, 25);
+
+        for (const stray of strayNotifs) {
+          try {
+            stray.close();
+          } catch {
+            // ignore
+          }
+        }
+
+        const displayTitle =
+          mergedItems.length > 1 ? `${title} (+${mergedItems.length - 1})` : title;
+        const displayBody =
+          mergedItems.length > 1
+            ? `${body}\n${mergedItems
+                .slice(1, 4)
+                .map((x) => `• ${x.title}`)
+                .join('\n')}`
+            : body;
+
+        return self.registration.showNotification(displayTitle, {
+          body: displayBody,
+          icon,
+          badge: badge || '/notif-badge.png',
+          tag: UNIFIED_NOTIF_TAG,
+          timestamp,
           renotify: true,
           silent: false,
           requireInteraction: false,
           dir: 'rtl',
           lang: 'ar',
           vibrate: [250, 120, 250],
-          data: payload,
+          data: {
+            ...payload,
+            id: notifId,
+            items: mergedItems,
+            seenIds,
+          },
+        });
+      })
+      .catch(() =>
+        self.registration.showNotification(title, {
+          body,
+          icon: '/pwa-192x192.png',
+          badge: '/notif-badge.png',
+          tag: UNIFIED_NOTIF_TAG,
+          renotify: true,
+          silent: false,
+          requireInteraction: false,
+          dir: 'rtl',
+          lang: 'ar',
+          vibrate: [250, 120, 250],
+          data: { ...payload, id: notifId, items: [buildCompactNotifItem({ ...payload, id: notifId, title, message: body })], seenIds: [notifId] },
         })
       )
   );

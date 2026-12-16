@@ -57,6 +57,18 @@ export default defineConfig(() => {
               },
             },
             {
+              urlPattern: /^\/api\/system\/logo\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'cb-app-logos-v1',
+                cacheableResponse: { statuses: [0, 200] },
+                expiration: {
+                  maxEntries: 30,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+              },
+            },
+            {
               urlPattern: /^\/api\/(system\/settings|files\/|manifest\.webmanifest)/i,
               handler: 'StaleWhileRevalidate',
               options: {

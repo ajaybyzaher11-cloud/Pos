@@ -321,6 +321,7 @@ async function dispatchWebPush(
   const matching = subs.filter((s) => filterFn({ userId: s.user_id, role: s.role }));
   if (matching.length === 0) return { sent: 0, total: 0, errors: [] };
 
+  const systemName = (await getAppSetting('system_name'))?.trim() || DEFAULT_SYSTEM_NAME;
   const systemLogo = await getAppSetting('system_logo_url');
   const systemLogoBadge = await getAppSetting('system_logo_badge_url');
   const resolvedIcon = systemLogo && systemLogo.length > 0 ? systemLogo : '/pwa-192x192.png';
@@ -328,12 +329,14 @@ async function dispatchWebPush(
     systemLogo && systemLogo.length > 0
       ? systemLogoBadge && systemLogoBadge.length > 0
         ? systemLogoBadge
-        : null
+        : '/notif-badge.png'
       : '/notif-badge.png';
   const payloadStr = JSON.stringify({
     ...notification,
+    brandName: systemName,
     icon: resolvedIcon,
     badge: resolvedBadge,
+    hasCustomBadge: Boolean(systemLogo && systemLogoBadge && systemLogoBadge.length > 0),
   });
   let sent = 0;
   const errors: string[] = [];
@@ -2662,7 +2665,7 @@ export function createExpressApp(): express.Express {
       if (dbFile) {
         const buf = Buffer.from(dbFile.data_base64, 'base64');
         res.setHeader('X-Content-Type-Options', 'nosniff');
-        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
         res.setHeader('Content-Type', dbFile.mime_type || 'image/png');
         res.send(buf);
         return;
@@ -2720,8 +2723,8 @@ export function createExpressApp(): express.Express {
     }
 
     const resolvedName = sys.system_name?.trim() || DEFAULT_SYSTEM_NAME;
-    const monochromeBadgeEntry = sys.system_logo_url
-      ? sys.system_logo_badge_url
+    const monochromeBadgeEntry =
+      sys.system_logo_url && sys.system_logo_badge_url
         ? [
             {
               src: sys.system_logo_badge_url,
@@ -2730,15 +2733,14 @@ export function createExpressApp(): express.Express {
               purpose: 'monochrome',
             },
           ]
-        : []
-      : [
-          {
-            src: '/notif-badge.png',
-            sizes: '96x96',
-            type: 'image/png',
-            purpose: 'monochrome',
-          },
-        ];
+        : [
+            {
+              src: '/notif-badge.png',
+              sizes: '96x96',
+              type: 'image/png',
+              purpose: 'monochrome',
+            },
+          ];
 
     const icons = sys.system_logo_url
       ? logo192Url && logoMaskableUrl

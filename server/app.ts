@@ -2675,6 +2675,44 @@ export function createExpressApp(): express.Express {
     })
   );
 
+  app.get(
+    '/api/system/app-icon.png',
+    asyncHandler(async (_req: Request, res: Response) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+
+      if (getDbStatus().persistent) {
+        await ensureDbReady();
+        const raw192 = (await getAppSetting('system_logo_192_url'))?.trim() || '';
+        const rawMain = (await getAppSetting('system_logo_url'))?.trim() || '';
+        const targetUrl = raw192 || rawMain;
+        if (targetUrl) {
+          const safeKey = path.basename(targetUrl);
+          if (safeKey && safeKey !== '.' && safeKey !== '..') {
+            const dbFile = await dbGet<{ mime_type: string; data_base64: string }>(
+              "SELECT mime_type, data_base64 FROM stored_files WHERE file_key = ? AND scope = 'system_logo'",
+              [safeKey]
+            );
+            if (dbFile) {
+              const buf = Buffer.from(dbFile.data_base64, 'base64');
+              res.setHeader('Content-Type', dbFile.mime_type || 'image/png');
+              res.send(buf);
+              return;
+            }
+          }
+        }
+      }
+
+      const fallbackPath = path.resolve(process.cwd(), 'public', 'pwa-192x192.png');
+      if (fs.existsSync(fallbackPath)) {
+        res.setHeader('Content-Type', 'image/png');
+        res.sendFile(fallbackPath);
+        return;
+      }
+      res.redirect(307, '/pwa-192x192.png');
+    })
+  );
+
   app.patch(
     '/api/system/settings',
     requireAuth,

@@ -69,10 +69,23 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /^\/api\/(system\/settings|files\/|manifest\.webmanifest)/i,
+              urlPattern: /^\/api\/(system\/settings|system\/app-icon\.png|manifest\.webmanifest)|^\/manifest\.webmanifest/i,
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'app-branding-live-v2',
+                networkTimeoutSeconds: 2,
+                cacheableResponse: { statuses: [0, 200] },
+                expiration: {
+                  maxEntries: 20,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                },
+              },
+            },
+            {
+              urlPattern: /^\/api\/files\/.*/i,
               handler: 'StaleWhileRevalidate',
               options: {
-                cacheName: 'app-branding-cache',
+                cacheName: 'app-files-cache',
                 cacheableResponse: { statuses: [0, 200] },
                 expiration: {
                   maxEntries: 30,

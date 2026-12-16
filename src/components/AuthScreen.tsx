@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AlertTriangle, Database, Lock, RefreshCw, ShieldCheck, Store, User } from 'lucide-react';
 import { apiFetch, setAuthToken } from '../api.ts';
 import { unlockNotificationAudio } from '../utils/notificationSound.ts';
+import { BrandLogo } from './BrandLogo.tsx';
 import type { PublicUser } from '../types.ts';
 
 interface AuthScreenProps {
@@ -11,6 +12,7 @@ interface AuthScreenProps {
   sessionNotice?: string | null;
   systemName?: string;
   systemLogoUrl?: string | null;
+  allowDynamicIconFallback?: boolean;
   onRetryStatus?: () => Promise<void>;
   onAuthenticated: (user: PublicUser, token: string) => void;
 }
@@ -22,6 +24,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   sessionNotice,
   systemName,
   systemLogoUrl,
+  allowDynamicIconFallback = false,
   onRetryStatus,
   onAuthenticated,
 }) => {
@@ -68,21 +71,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       <div className="w-full max-w-md bg-white border border-[#E5E1D8] rounded-xl overflow-hidden my-auto">
         <div className="bg-[#132238] px-6 py-7 text-white">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-lg bg-[#C89B3C]/20 border border-[#C89B3C]/40 flex items-center justify-center text-[#E5BD67] overflow-hidden shrink-0">
-              {!persistentDbConfigured ? (
+            {!persistentDbConfigured ? (
+              <div className="w-11 h-11 rounded-lg bg-[#C89B3C]/20 border border-[#C89B3C]/40 flex items-center justify-center text-[#E5BD67] overflow-hidden shrink-0">
                 <Database className="w-6 h-6" />
-              ) : systemLogoUrl ? (
-                <img
-                  src={systemLogoUrl}
-                  alt={systemName || 'بازار كليوباترا'}
-                  className="w-full h-full object-cover"
-                />
-              ) : needsBootstrap ? (
-                <ShieldCheck className="w-6 h-6" />
-              ) : (
-                <Store className="w-6 h-6" />
-              )}
-            </div>
+              </div>
+            ) : (
+              <BrandLogo
+                logoUrl={systemLogoUrl}
+                alt={systemName || 'بازار كليوباترا'}
+                allowDynamicFallback={allowDynamicIconFallback}
+                className="w-11 h-11 rounded-lg bg-[#C89B3C]/20 border border-[#C89B3C]/40 text-[#E5BD67] shrink-0"
+                fallbackIcon={needsBootstrap ? <ShieldCheck className="w-6 h-6" /> : <Store className="w-6 h-6" />}
+              />
+            )}
             <div className="min-w-0">
               <h1 className="text-xl font-bold tracking-tight truncate">{systemName || 'بازار كليوباترا'}</h1>
               <p className="text-xs text-slate-300 mt-0.5">نظام إدارة المبيعات والمخزون</p>

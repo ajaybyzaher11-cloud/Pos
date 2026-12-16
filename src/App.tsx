@@ -42,7 +42,13 @@ import { PosView } from './components/PosView.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
 import { SuppliersView } from './components/SuppliersView.tsx';
-import { setActiveBazaarName } from './utils/branding.ts';
+import {
+  cacheLogoDataUrlFromUrl,
+  clearCachedLogoDataUrl,
+  hasCachedSystemSettingsInStorage,
+  setActiveBazaarName,
+} from './utils/branding.ts';
+import { BrandLogo } from './components/BrandLogo.tsx';
 import { AvatarSettingsModal, UserAvatar, type AvatarModalTarget } from './components/UserAvatar.tsx';
 import { SystemSettingsView } from './components/SystemSettingsView.tsx';
 import { UsersView } from './components/UsersView.tsx';
@@ -274,6 +280,7 @@ export default function App() {
       team_avatar_url: cached.team_avatar_url ?? cached.system_logo_url ?? null,
     };
   });
+  const [settingsHydrated, setSettingsHydrated] = useState<boolean>(() => hasCachedSystemSettingsInStorage());
   const [systemSettings, setSystemSettings] = useState<SystemSettings>(() => loadCachedSystemSettings());
   const systemBrandingRef = useRef<{
     systemName: string;
@@ -319,7 +326,7 @@ export default function App() {
       if (resolvedLogo) {
         iconLink.removeAttribute('type');
         iconLink.href = resolvedLogo;
-      } else {
+      } else if (settingsHydrated) {
         iconLink.type = 'image/svg+xml';
         iconLink.href = '/icon.svg';
       }
@@ -327,7 +334,17 @@ export default function App() {
 
     const appleIconLink = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
     if (appleIconLink) {
-      appleIconLink.href = resolvedLogo || '/apple-touch-icon.png';
+      if (resolvedLogo) {
+        appleIconLink.href = resolvedLogo;
+      } else if (settingsHydrated) {
+        appleIconLink.href = '/apple-touch-icon.png';
+      }
+    }
+
+    if (resolvedLogo) {
+      void cacheLogoDataUrlFromUrl(resolvedLogo);
+    } else if (settingsHydrated) {
+      clearCachedLogoDataUrl();
     }
 
     const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
@@ -337,13 +354,19 @@ export default function App() {
     }
 
     void precacheNotificationBranding(systemBrandingRef.current);
-  }, [systemSettings.system_name, systemSettings.system_logo_url, systemSettings.system_logo_badge_url]);
+  }, [systemSettings.system_name, systemSettings.system_logo_url, systemSettings.system_logo_badge_url, settingsHydrated]);
 
   const fetchSystemSettings = useCallback(async () => {
     try {
       const sys = await apiFetch<SystemSettings>('/api/system/settings');
       setSystemSettings(sys);
+      setSettingsHydrated(true);
       saveCachedSystemSettings(sys);
+      if (sys.system_logo_url) {
+        void cacheLogoDataUrlFromUrl(sys.system_logo_url);
+      } else {
+        clearCachedLogoDataUrl();
+      }
       setChatSettings({
         group_avatar_url: sys.group_avatar_url ?? sys.system_logo_url ?? null,
         team_avatar_url: sys.team_avatar_url ?? sys.system_logo_url ?? null,
@@ -371,30 +394,32 @@ export default function App() {
       return;
     }
     try {
-      const res = await apiFetch<{
+      const savedToken = getAuthToken();
+      const bootstrapPromise = apiFetch<{
         needsBootstrap: boolean;
         persistentDbConfigured?: boolean;
       }>('/api/auth/bootstrap-status');
+      const settingsPromise = fetchSystemSettings();
+      const mePromise = savedToken
+        ? apiFetch<{ user: PublicUser }>('/api/auth/me', {
+            skipUnauthorizedHandler: true,
+          }).catch(() => null)
+        : Promise.resolve(null);
+
+      const [res, , me] = await Promise.all([bootstrapPromise, settingsPromise, mePromise]);
       const needsBoot = Boolean(res.needsBootstrap);
       setNeedsBootstrap(needsBoot);
       setPersistentDbConfigured(res.persistentDbConfigured !== false);
-      await fetchSystemSettings();
 
       if (needsBoot) {
         setAuthToken(null);
-      } else {
-        const savedToken = getAuthToken();
-        if (savedToken) {
-          try {
-            const me = await apiFetch<{ user: PublicUser }>('/api/auth/me', {
-              skipUnauthorizedHandler: true,
-            });
-            setToken(savedToken);
-            setUser(me.user);
-            setActiveTab(getDefaultTabForUser(me.user));
-          } catch {
-            setAuthToken(null);
-          }
+      } else if (savedToken) {
+        if (me?.user) {
+          setToken(savedToken);
+          setUser(me.user);
+          setActiveTab(getDefaultTabForUser(me.user));
+        } else {
+          setAuthToken(null);
         }
       }
     } catch (err) {
@@ -1500,18 +1525,13 @@ export default function App() {
     const brandTitle = systemSettings.system_name?.trim() || 'بازار كليوباترا';
     return (
       <div className="min-h-[100dvh] bg-[#F6F5F0] flex flex-col items-center justify-center gap-3 p-6 text-center">
-        <div className="w-14 h-14 rounded-2xl bg-[#132238] border border-[#C89B3C]/50 flex items-center justify-center text-[#E5BD67] overflow-hidden shadow-md">
-          {systemSettings.system_logo_url ? (
-            <img
-              src={systemSettings.system_logo_url}
-              alt={brandTitle}
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover"
-            />
-          ) : (
-            <Store className="w-6 h-6" />
-          )}
-        </div>
+        <BrandLogo
+          logoUrl={systemSettings.system_logo_url}
+          alt={brandTitle}
+          allowDynamicFallback={!settingsHydrated}
+          className="w-14 h-14 rounded-2xl bg-[#132238] border border-[#C89B3C]/50 text-[#E5BD67] shadow-md"
+          iconClassName="w-6 h-6"
+        />
         <div className="text-sm font-bold text-[#132238]">{brandTitle}</div>
         <div className="text-xs text-slate-500">جاري تجهيز التطبيق...</div>
       </div>
@@ -1524,6 +1544,7 @@ export default function App() {
         <OfflineScreen
           systemName={systemSettings.system_name}
           systemLogoUrl={systemSettings.system_logo_url}
+          allowDynamicIconFallback={!settingsHydrated}
           retrying={retryingOffline}
           onRetry={async () => {
             setRetryingOffline(true);
@@ -1545,6 +1566,7 @@ export default function App() {
         sessionNotice={sessionNotice}
         systemName={systemSettings.system_name}
         systemLogoUrl={systemSettings.system_logo_url}
+        allowDynamicIconFallback={!settingsHydrated}
         onRetryStatus={checkBootstrapStatus}
         onAuthenticated={handleAuthenticated}
       />
@@ -1584,17 +1606,13 @@ export default function App() {
       <aside className="hidden lg:flex w-64 bg-[#132238] text-white flex-col justify-between shrink-0 lg:sticky lg:top-0 lg:h-[100dvh] lg:overflow-y-auto overscroll-contain">
         <div>
           <div className="px-5 py-6 border-b border-white/10 flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-[#C89B3C]/20 border border-[#C89B3C]/40 flex items-center justify-center text-[#E5BD67] overflow-hidden shrink-0">
-              {systemSettings.system_logo_url ? (
-                <img
-                  src={systemSettings.system_logo_url}
-                  alt={systemSettings.system_name}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <Store className="w-5 h-5" />
-              )}
-            </div>
+            <BrandLogo
+              logoUrl={systemSettings.system_logo_url}
+              alt={systemSettings.system_name}
+              allowDynamicFallback={!settingsHydrated}
+              className="w-10 h-10 rounded-lg bg-[#C89B3C]/20 border border-[#C89B3C]/40 text-[#E5BD67] shrink-0"
+              iconClassName="w-5 h-5"
+            />
             <div className="min-w-0">
               <div className="text-base font-bold truncate">{systemSettings.system_name || 'بازار كليوباترا'}</div>
               <div className="text-[11px] text-slate-300 truncate">نظام إدارة المبيعات والمخزون</div>
@@ -1675,17 +1693,13 @@ export default function App() {
             <div>
               <div className="flex items-center justify-between gap-2 pb-4 border-b border-white/10">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-8 h-8 rounded-lg bg-[#C89B3C]/20 border border-[#C89B3C]/40 flex items-center justify-center text-[#E5BD67] overflow-hidden shrink-0">
-                    {systemSettings.system_logo_url ? (
-                      <img
-                        src={systemSettings.system_logo_url}
-                        alt={systemSettings.system_name}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <Store className="w-4 h-4" />
-                    )}
-                  </div>
+                  <BrandLogo
+                    logoUrl={systemSettings.system_logo_url}
+                    alt={systemSettings.system_name}
+                    allowDynamicFallback={!settingsHydrated}
+                    className="w-8 h-8 rounded-lg bg-[#C89B3C]/20 border border-[#C89B3C]/40 text-[#E5BD67] shrink-0"
+                    iconClassName="w-4 h-4"
+                  />
                   <span className="font-bold text-base truncate">{systemSettings.system_name || 'بازار كليوباترا'}</span>
                 </div>
                 <button onClick={() => setMobileMenuOpen(false)} className="text-slate-300 p-1 shrink-0">
@@ -2299,18 +2313,13 @@ export default function App() {
               key={t.id}
               className="pointer-events-auto bg-[#132238] text-white border-2 border-[#C89B3C] rounded-2xl p-3.5 shadow-2xl flex items-start justify-between gap-3"
             >
-              <div className="w-9 h-9 rounded-xl bg-[#C89B3C]/20 border border-[#C89B3C]/50 flex items-center justify-center shrink-0 mt-0.5 overflow-hidden">
-                {systemSettings.system_logo_url ? (
-                  <img
-                    src={systemSettings.system_logo_url}
-                    alt={systemSettings.system_name}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <BellRing className="w-4 h-4 text-[#E5BD67]" />
-                )}
-              </div>
+              <BrandLogo
+                logoUrl={systemSettings.system_logo_url}
+                alt={systemSettings.system_name}
+                allowDynamicFallback={!settingsHydrated}
+                className="w-9 h-9 rounded-xl bg-[#C89B3C]/20 border border-[#C89B3C]/50 shrink-0 mt-0.5"
+                fallbackIcon={<BellRing className="w-4 h-4 text-[#E5BD67]" />}
+              />
               <button
                 type="button"
                 onClick={() => handleNotificationClick(t)}

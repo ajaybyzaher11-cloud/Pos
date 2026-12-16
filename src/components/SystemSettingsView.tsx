@@ -16,6 +16,7 @@ import {
 import { apiFetch } from '../api.ts';
 import type { ChatAvatarSettings, SystemSettings } from '../types.ts';
 import { buildAppIconVariants, buildBadgeBlobFromUrl } from '../utils/logoBadge.ts';
+import { cacheLogoDataUrlFromBlob, clearCachedLogoDataUrl } from '../utils/branding.ts';
 import { ImageCropperModal } from './ImageCropperModal.tsx';
 import { UserAvatar } from './UserAvatar.tsx';
 
@@ -169,6 +170,9 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
             body: fd,
           }
         );
+        if (updated.system_logo_url) {
+          await cacheLogoDataUrlFromBlob(updated.system_logo_url, blob);
+        }
         await onSettingsUpdated(updated);
         setBrandingMsg(
           syncLogoWithGroups
@@ -212,6 +216,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
         const updated = await apiFetch<SystemSettings>('/api/system/settings/logo?sync_groups=false', {
           method: 'DELETE',
         });
+        clearCachedLogoDataUrl();
         await onSettingsUpdated(updated);
         setBrandingMsg('تمت إزالة صورة التطبيق.');
       } else {

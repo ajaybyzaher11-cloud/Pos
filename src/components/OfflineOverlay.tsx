@@ -1,9 +1,11 @@
 import React from 'react';
 import { RefreshCw, Store, WifiOff } from 'lucide-react';
+import { BrandLogo } from './BrandLogo.tsx';
 
 interface OfflineScreenProps {
   systemName?: string;
   systemLogoUrl?: string | null;
+  allowDynamicIconFallback?: boolean;
   retrying?: boolean;
   onRetry: () => void;
 }
@@ -11,6 +13,7 @@ interface OfflineScreenProps {
 export const OfflineScreen: React.FC<OfflineScreenProps> = ({
   systemName,
   systemLogoUrl,
+  allowDynamicIconFallback = false,
   retrying = false,
   onRetry,
 }) => {
@@ -20,18 +23,13 @@ export const OfflineScreen: React.FC<OfflineScreenProps> = ({
     <div className="min-h-[100dvh] bg-[#F6F5F0] flex flex-col items-center justify-center p-4 sm:p-5 overflow-y-auto">
       <div className="w-full max-w-sm bg-white border border-[#E5E1D8] rounded-3xl overflow-hidden shadow-lg my-auto">
         <div className="bg-[#132238] px-6 py-5 text-white flex items-center gap-3">
-          <div className="w-11 h-11 rounded-xl bg-[#C89B3C]/20 border border-[#C89B3C]/40 flex items-center justify-center text-[#E5BD67] overflow-hidden shrink-0">
-            {systemLogoUrl ? (
-              <img
-                src={systemLogoUrl}
-                alt={title}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <Store className="w-5 h-5" />
-            )}
-          </div>
+          <BrandLogo
+            logoUrl={systemLogoUrl}
+            alt={title}
+            allowDynamicFallback={allowDynamicIconFallback}
+            className="w-11 h-11 rounded-xl bg-[#C89B3C]/20 border border-[#C89B3C]/40 text-[#E5BD67] shrink-0"
+            fallbackIcon={<Store className="w-5 h-5" />}
+          />
           <div className="min-w-0">
             <h1 className="text-base font-bold truncate">{title}</h1>
             <p className="text-[11px] text-slate-300 truncate">نظام إدارة المبيعات والمخزون</p>

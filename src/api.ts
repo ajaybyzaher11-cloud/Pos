@@ -124,7 +124,12 @@ export async function apiFetch<T>(url: string, options: ApiFetchOptions = {}): P
     headers.set('Authorization', `Bearer ${activeToken}`);
   }
 
-  const res = await fetch(url, { ...fetchInit, headers });
+  let res: Response;
+  try {
+    res = await fetch(url, { ...fetchInit, headers });
+  } catch {
+    throw new Error('تعذر الاتصال بالخادم، يرجى التحقق من اتصال الإنترنت');
+  }
   const text = await res.text();
   let data: Record<string, unknown> = {};
   if (text) {

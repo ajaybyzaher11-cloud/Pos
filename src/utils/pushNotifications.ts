@@ -129,19 +129,23 @@ export async function syncPushSubscription(): Promise<{
     return { subscribed: false, permission };
   }
 
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { subscribed: false, permission };
+  }
+
   try {
     const reg = await getReadyRegistration();
     if (!reg || !('pushManager' in reg)) {
       return {
         subscribed: false,
         permission,
-        reason: 'المتصفح الحالي لا يدعم خدمة إشعارات الخلفية؛ ثبت التطبيق على الشاشة الرئيسية أو افتحه في كروم.',
+        reason: 'المتصفح الحالي لا يدعم إشعارات الخلفية.',
       };
     }
 
     const { publicKey } = await apiFetch<{ publicKey: string }>('/api/push/vapid-public-key');
     if (!publicKey) {
-      return { subscribed: false, permission, reason: 'مفتاح الإشعارات غير متوفر على الخادم.' };
+      return { subscribed: false, permission };
     }
 
     const expectedAppKey = urlBase64ToUint8Array(publicKey);
@@ -177,15 +181,12 @@ export async function syncPushSubscription(): Promise<{
       });
       return { subscribed: true, permission };
     }
-    return { subscribed: false, permission, reason: 'تعذر قراءة بيانات اشتراك إشعارات هذا الجهاز.' };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : '';
+    return { subscribed: false, permission };
+  } catch {
     return {
       subscribed: false,
       permission,
-      reason: msg
-        ? `تعذر ربط إشعارات خارج المتصفح (${msg}).`
-        : 'تعذر ربط إشعارات خارج المتصفح على هذا المتصفح حالياً.',
+      reason: 'تعذر ربط إشعارات الجهاز حالياً، سيتم إعادة المحاولة تلقائياً.',
     };
   }
 }

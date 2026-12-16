@@ -233,7 +233,7 @@ let rootExecutor: DbExecutor | null = null;
 let initPromise: Promise<void> | null = null;
 let sqliteTxTail: Promise<unknown> = Promise.resolve();
 
-const SCHEMA_VERSION = '2026_12_v1';
+const SCHEMA_VERSION = '2026_12_v2';
 const PG_INIT_LOCK_KEY = 84729103;
 
 function createPgPool(connectionString: string): Pool {
@@ -474,6 +474,13 @@ async function initPostgresSchema(exec: DbExecutor): Promise<void> {
       user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       last_cleared_id INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS user_dismissed_alerts (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      dismiss_key TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, dismiss_key)
     );
 
     CREATE TABLE IF NOT EXISTS stored_files (
@@ -747,6 +754,14 @@ async function initSqliteSchema(sqlite: SqliteDatabaseSync, exec: DbExecutor): P
       user_id INTEGER PRIMARY KEY,
       last_cleared_id INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS user_dismissed_alerts (
+      user_id INTEGER NOT NULL,
+      dismiss_key TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, dismiss_key),
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
 

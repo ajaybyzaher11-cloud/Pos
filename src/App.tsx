@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   Bell,
   BellRing,
@@ -20,13 +21,14 @@ import {
   Store,
   Truck,
   Users,
+  Volume2,
   X,
 } from 'lucide-react';
 import {
   apiFetch,
   formatMoney,
+  formatTimeOnly,
   getAuthToken,
-  isStandaloneApp,
   setAuthToken,
   setUnauthorizedHandler,
 } from './api.ts';
@@ -35,6 +37,7 @@ import { DashboardView } from './components/DashboardView.tsx';
 import { InventoryView } from './components/InventoryView.tsx';
 import { InvoicesReturnsDamageView } from './components/InvoicesReturnsDamageView.tsx';
 import { NotesAndChatView } from './components/NotesAndChatView.tsx';
+import { OfflineBanner, OfflineScreen } from './components/OfflineOverlay.tsx';
 import { PosView } from './components/PosView.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
@@ -43,6 +46,7 @@ import { AvatarSettingsModal, UserAvatar, type AvatarModalTarget } from './compo
 import { SystemSettingsView } from './components/SystemSettingsView.tsx';
 import { UsersView } from './components/UsersView.tsx';
 import { NotificationConsentModal, NotificationSoundControls } from './components/NotificationConsentAndSound.tsx';
+import { useOnlineStatus } from './hooks/useOnlineStatus.ts';
 import {
   clearCustomNotificationAudio,
   getCustomAudioMeta,
@@ -67,7 +71,6 @@ import {
   clearShownOsTags,
   getNotificationPermissionState,
   requestAndSubscribePush,
-  sendTestOsNotification,
   showOsNotification,
   syncPushSubscription,
   unsubscribePushSubscription,
@@ -111,6 +114,42 @@ function getDismissedStorageKey(userId: number): string {
   return `cb_dismissed_alerts_${userId}`;
 }
 
+function getPendingDismissStorageKey(userId: number): string {
+  return `cb_pending_dismiss_alerts_${userId}`;
+}
+
+const CACHED_SYSTEM_SETTINGS_KEY = 'cb_cached_system_settings_v1';
+
+function loadCachedSystemSettings(): SystemSettings {
+  const defaults: SystemSettings = {
+    system_name: 'بازار كليوباترا',
+    system_logo_url: null,
+    system_logo_badge_url: null,
+    group_avatar_url: null,
+    team_avatar_url: null,
+  };
+  try {
+    const raw = localStorage.getItem(CACHED_SYSTEM_SETTINGS_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<SystemSettings>;
+    return {
+      ...defaults,
+      ...parsed,
+      system_name: parsed.system_name?.trim() || defaults.system_name,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function saveCachedSystemSettings(next: SystemSettings): void {
+  try {
+    localStorage.setItem(CACHED_SYSTEM_SETTINGS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 function getAlertDismissKeys(n: LiveNotification): string[] {
   const keys = [`id:${n.id}`];
   if (n.ref_id !== undefined && n.ref_id !== null) {
@@ -147,11 +186,40 @@ function saveDismissedAlertKeys(userId: number, keys: Set<string>): void {
   }
 }
 
+function loadPendingDismissKeys(userId: number): string[] {
+  try {
+    const raw = localStorage.getItem(getPendingDismissStorageKey(userId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function savePendingDismissKeys(userId: number, keys: string[]): void {
+  try {
+    if (keys.length === 0) {
+      localStorage.removeItem(getPendingDismissStorageKey(userId));
+      return;
+    }
+    const deduped = Array.from(new Set(keys)).slice(-300);
+    localStorage.setItem(getPendingDismissStorageKey(userId), JSON.stringify(deduped));
+  } catch {
+    // ignore
+  }
+}
+
 export default function App() {
+  const isOnline = useOnlineStatus();
   const [checkingBootstrap, setCheckingBootstrap] = useState(true);
   const [needsBootstrap, setNeedsBootstrap] = useState(false);
   const [persistentDbConfigured, setPersistentDbConfigured] = useState(true);
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+  const [retryingOffline, setRetryingOffline] = useState(false);
   const [user, setUser] = useState<PublicUser | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
@@ -187,10 +255,8 @@ export default function App() {
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     getNotificationPermissionState()
   );
-  const [pushSubscribed, setPushSubscribed] = useState(false);
   const [enablingPush, setEnablingPush] = useState(false);
-  const [pushStatusMsg, setPushStatusMsg] = useState<string | null>(null);
-  const [showPhonePushGuide, setShowPhonePushGuide] = useState(false);
+  const [showSoundSettings, setShowSoundSettings] = useState(false);
   const [notifConsentOpen, setNotifConsentOpen] = useState(false);
   const [userNotifChoice, setUserNotifChoiceState] = useState<'accepted' | 'declined' | null>(null);
   const [soundMode, setSoundMode] = useState<NotificationSoundMode>(() => getNotificationSoundMode());
@@ -198,17 +264,14 @@ export default function App() {
   const [isCustomAudioPlaying, setIsCustomAudioPlaying] = useState(false);
   const [avatarModalOpen, setAvatarModalOpen] = useState(false);
   const [avatarModalTarget, setAvatarModalTarget] = useState<AvatarModalTarget>('me');
-  const [chatSettings, setChatSettings] = useState<ChatAvatarSettings>({
-    group_avatar_url: null,
-    team_avatar_url: null,
+  const [chatSettings, setChatSettings] = useState<ChatAvatarSettings>(() => {
+    const cached = loadCachedSystemSettings();
+    return {
+      group_avatar_url: cached.group_avatar_url ?? cached.system_logo_url ?? null,
+      team_avatar_url: cached.team_avatar_url ?? cached.system_logo_url ?? null,
+    };
   });
-  const [systemSettings, setSystemSettings] = useState<SystemSettings>({
-    system_name: 'بازار كليوباترا',
-    system_logo_url: null,
-    system_logo_badge_url: null,
-    group_avatar_url: null,
-    team_avatar_url: null,
-  });
+  const [systemSettings, setSystemSettings] = useState<SystemSettings>(() => loadCachedSystemSettings());
   const systemBrandingRef = useRef<{
     systemName: string;
     systemLogoUrl: string | null;
@@ -274,6 +337,7 @@ export default function App() {
     try {
       const sys = await apiFetch<SystemSettings>('/api/system/settings');
       setSystemSettings(sys);
+      saveCachedSystemSettings(sys);
       setChatSettings({
         group_avatar_url: sys.group_avatar_url ?? sys.system_logo_url ?? null,
         team_avatar_url: sys.team_avatar_url ?? sys.system_logo_url ?? null,
@@ -294,6 +358,12 @@ export default function App() {
 
   const checkBootstrapStatus = useCallback(async () => {
     setBootstrapError(null);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setNeedsBootstrap(false);
+      setBootstrapError('لا يوجد اتصال بالإنترنت');
+      setCheckingBootstrap(false);
+      return;
+    }
     try {
       const res = await apiFetch<{
         needsBootstrap: boolean;
@@ -324,7 +394,7 @@ export default function App() {
     } catch (err) {
       setNeedsBootstrap(false);
       setBootstrapError(
-        err instanceof Error ? err.message : 'تعذر الاتصال بالخادم لفحص حالة قاعدة البيانات'
+        err instanceof Error ? err.message : 'تعذر الاتصال بالخادم، يرجى التحقق من اتصال الإنترنت'
       );
     } finally {
       setCheckingBootstrap(false);
@@ -334,6 +404,14 @@ export default function App() {
   useEffect(() => {
     void checkBootstrapStatus();
   }, [checkBootstrapStatus]);
+
+  useEffect(() => {
+    if (isOnline && !user && (bootstrapError || !checkingBootstrap)) {
+      if (bootstrapError) {
+        void checkBootstrapStatus();
+      }
+    }
+  }, [isOnline, user, bootstrapError, checkingBootstrap, checkBootstrapStatus]);
 
   const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'ADMIN';
 
@@ -419,7 +497,7 @@ export default function App() {
         }
       }
 
-      if (!opts?.skipSound && choice === 'accepted') {
+      if (!opts?.skipSound && (choice === 'accepted' || (osAllowed && choice !== 'declined'))) {
         void showOsNotification(incoming[0], undefined, systemBrandingRef.current).then((shown) => {
           if (!shown && !opts?.forceBanner) {
             showInAppFallback();
@@ -448,17 +526,34 @@ export default function App() {
     [getDismissedKeySet]
   );
 
+  const flushPendingDismissals = useCallback(async (userId: number) => {
+    const pending = loadPendingDismissKeys(userId);
+    if (pending.length === 0) return;
+    try {
+      await apiFetch('/api/alerts/dismiss', {
+        method: 'POST',
+        body: JSON.stringify({ keys: pending }),
+        keepalive: true,
+      });
+      savePendingDismissKeys(userId, []);
+    } catch {
+      // keep queued for next online sync
+    }
+  }, []);
+
   const dismissAlertItems = useCallback(
     (items: LiveNotification[], userId: number) => {
       if (items.length === 0) return;
       const dismissedSet = getDismissedKeySet(userId);
       const removedIds = new Set<string>();
       const removedRefKeys = new Set<string>();
+      const keysToPersist: string[] = [];
       for (const item of items) {
         removedIds.add(item.id);
         for (const k of getAlertDismissKeys(item)) {
           dismissedSet.add(k);
           removedRefKeys.add(k);
+          keysToPersist.push(k);
         }
       }
       saveDismissedAlertKeys(userId, dismissedSet);
@@ -472,6 +567,18 @@ export default function App() {
           (x) => !removedIds.has(x.id) && !getAlertDismissKeys(x).some((k) => removedRefKeys.has(k))
         )
       );
+
+      const dedupedKeys = Array.from(new Set(keysToPersist));
+      if (dedupedKeys.length > 0) {
+        void apiFetch('/api/alerts/dismiss', {
+          method: 'POST',
+          body: JSON.stringify({ keys: dedupedKeys }),
+          keepalive: true,
+        }).catch(() => {
+          const existingPending = loadPendingDismissKeys(userId);
+          savePendingDismissKeys(userId, [...existingPending, ...dedupedKeys]);
+        });
+      }
     },
     [getDismissedKeySet]
   );
@@ -642,7 +749,8 @@ export default function App() {
       }
       if (!scopes || scopes.some((s) => ['products', 'returns', 'notes', 'damage', 'chat', 'alerts'].includes(s))) {
         tasks.push(
-          apiFetch<AlertsResponse>('/api/alerts')
+          flushPendingDismissals(currentUser.id)
+            .then(() => apiFetch<AlertsResponse>('/api/alerts'))
             .then((r) => {
               const newlyArrived = applyAlertsPayload(r, currentUser);
               if (newlyArrived.length > 0) {
@@ -655,7 +763,7 @@ export default function App() {
 
       await Promise.all(tasks);
     },
-    [applyAlertsPayload, fetchSystemSettings, presentLiveNotifications]
+    [applyAlertsPayload, fetchSystemSettings, flushPendingDismissals, presentLiveNotifications]
   );
 
   const handleAuthenticated = (authedUser: PublicUser, issuedToken: string) => {
@@ -675,8 +783,7 @@ export default function App() {
     setGlobalSearch('');
     setMobileMenuOpen(false);
     setNotifOpen(false);
-    setShowPhonePushGuide(false);
-    setPushStatusMsg(null);
+    setShowSoundSettings(false);
     setAvatarModalOpen(false);
   };
 
@@ -711,9 +818,7 @@ export default function App() {
     setStocktaking([]);
     setNotifications([]);
     setToasts([]);
-    setPushSubscribed(false);
-    setPushStatusMsg(null);
-    setShowPhonePushGuide(false);
+    setShowSoundSettings(false);
     setNotifConsentOpen(false);
     setUserNotifChoiceState(null);
     setNotifOpen(false);
@@ -868,9 +973,11 @@ export default function App() {
 
     const pollAlertsAndSync = async () => {
       if (cancelled || inFlight) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       inFlight = true;
       pollTick += 1;
       try {
+        await flushPendingDismissals(user.id);
         const res = await apiFetch<AlertsResponse>('/api/alerts');
         if (cancelled) return;
         const newlyArrived = applyAlertsPayload(res, user);
@@ -944,16 +1051,22 @@ export default function App() {
       }
     };
 
+    const onOnlineSync = () => {
+      void loadAllData(user);
+    };
+
     window.addEventListener('focus', onWindowFocus);
+    window.addEventListener('online', onOnlineSync);
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       cancelled = true;
       window.clearInterval(intervalId);
       window.removeEventListener('focus', onWindowFocus);
+      window.removeEventListener('online', onOnlineSync);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [user, token, applyAlertsPayload, presentLiveNotifications, loadAllData]);
+  }, [user, token, applyAlertsPayload, flushPendingDismissals, presentLiveNotifications, loadAllData]);
 
   const handleAcknowledgeNote = async (noteId: number) => {
     if (!user) return;
@@ -1151,14 +1264,7 @@ export default function App() {
       setNotifPermission(perm);
       const userChoice = getUserNotifChoice(user.id);
       if (perm === 'granted' && userChoice !== 'declined') {
-        const res = await syncPushSubscription();
-        if (!active) return;
-        setPushSubscribed(res.subscribed);
-        if (!res.subscribed && res.reason) {
-          setPushStatusMsg((prev) => prev ?? res.reason ?? null);
-        }
-      } else {
-        setPushSubscribed(false);
+        await syncPushSubscription();
       }
     };
 
@@ -1170,12 +1276,13 @@ export default function App() {
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.addEventListener('controllerchange', onSwControllerChange);
     }
-    const onFocusSync = () => {
+    const onFocusOrOnlineSync = () => {
       if (getNotificationPermissionState() === 'granted' && getUserNotifChoice(user.id) !== 'declined') {
         void refreshPushSync();
       }
     };
-    window.addEventListener('focus', onFocusSync);
+    window.addEventListener('focus', onFocusOrOnlineSync);
+    window.addEventListener('online', onFocusOrOnlineSync);
 
     const params = new URLSearchParams(window.location.search);
     const notifKind = params.get('notifKind') as LiveNotification['kind'] | null;
@@ -1207,7 +1314,8 @@ export default function App() {
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('controllerchange', onSwControllerChange);
       }
-      window.removeEventListener('focus', onFocusSync);
+      window.removeEventListener('focus', onFocusOrOnlineSync);
+      window.removeEventListener('online', onFocusOrOnlineSync);
     };
   }, [user, token, handleNotificationClick]);
 
@@ -1245,17 +1353,23 @@ export default function App() {
       return;
     }
     const perm = getNotificationPermissionState();
+    setNotifPermission(perm);
     const existingChoice = getUserNotifChoice(user.id);
+
+    // Automatically activate floating & device notifications whenever permission is already granted
+    if (perm === 'granted' && existingChoice !== 'declined') {
+      if (existingChoice !== 'accepted') {
+        setUserNotifChoice(user.id, 'accepted');
+      }
+      setUserNotifChoiceState('accepted');
+      setNotifConsentOpen(false);
+      return;
+    }
+
     setUserNotifChoiceState(existingChoice);
 
-    if (existingChoice === null) {
-      if (!isStandaloneApp() && perm === 'granted') {
-        setUserNotifChoice(user.id, 'accepted');
-        setUserNotifChoiceState('accepted');
-        setNotifConsentOpen(false);
-      } else {
-        setNotifConsentOpen(true);
-      }
+    if (existingChoice === null && perm === 'default') {
+      setNotifConsentOpen(true);
       return;
     }
 
@@ -1314,11 +1428,9 @@ export default function App() {
       setUserNotifChoiceState('accepted');
     }
     setEnablingPush(true);
-    setPushStatusMsg(null);
     try {
       const result = await requestAndSubscribePush();
       setNotifPermission(result.permission);
-      setPushSubscribed(result.subscribed);
       if (result.permission === 'granted') {
         setToasts([]);
       }
@@ -1358,16 +1470,6 @@ export default function App() {
           presentLiveNotifications([welcomeNotif], user, { skipSound: true, forceBanner: true });
         }
       }
-      if (result.permission === 'granted') {
-        setPushStatusMsg(
-          result.subscribed
-            ? 'تم ربط إشعارات شاشة الهاتف وصوت الجهاز بنجاح.'
-            : result.reason ?? 'الإذن مفعّل، لكن تعذر ربط خدمة الدفع في الخلفية على هذا المتصفح.'
-        );
-      } else {
-        setPushStatusMsg(result.reason ?? 'يرجى السماح بإذن الإشعارات من المتصفح ليظهر الإشعار خارج المتصفح.');
-        setNotifOpen(true);
-      }
     } finally {
       setEnablingPush(false);
     }
@@ -1387,66 +1489,47 @@ export default function App() {
     setNotifConsentOpen(false);
   };
 
-  const handleSendTestPush = async (delaySeconds = 0) => {
-    unlockNotificationAudio();
-    setEnablingPush(true);
-    setPushStatusMsg(
-      delaySeconds > 0
-        ? `اخرج من التطبيق أو أغلق الشاشة الآن؛ سيصلك إشعار منبثق خلال ${delaySeconds} ثوانٍ.`
-        : null
-    );
-    try {
-      if (isAdmin && systemSettings.system_logo_url && !systemSettings.system_logo_badge_url) {
-        const updated = await ensureAdminBadgeSynced();
-        if (updated?.system_logo_badge_url) {
-          systemBrandingRef.current = {
-            ...systemBrandingRef.current,
-            systemLogoBadgeUrl: updated.system_logo_badge_url,
-          };
-        }
-      }
-      const res = await sendTestOsNotification(systemBrandingRef.current, delaySeconds);
-      setNotifPermission(res.permission);
-      setPushSubscribed(res.subscribed);
-      if (res.permission === 'denied') {
-        setPushStatusMsg('إذن الإشعارات محظور في المتصفح؛ فعّله من إعدادات الموقع بجانب رابط الصفحة ليظهر على شاشة الهاتف.');
-      } else if (res.sentViaPush) {
-        setPushStatusMsg('تم إرسال الإشعار بنجاح ليظهر على شاشة هاتفك وبصوت جهازك الأصلي.');
-      } else if (res.shownLocally) {
-        setPushStatusMsg(
-          res.reason ?? 'تم إظهار إشعار نظام محلي، لكن خدمة الدفع في الخلفية غير مربوطة بالكامل على هذا الجهاز.'
-        );
-      } else if (user) {
-        const brandName = systemBrandingRef.current.systemName;
-        presentLiveNotifications(
-          [
-            {
-              id: `local-test-${Date.now()}`,
-              kind: 'NOTE',
-              title: `إشعار تجريبي — ${brandName}`,
-              message: 'التنبيه يعمل داخل التطبيق فقط لأن المتصفح الحالي يمنع إشعارات النظام.',
-              created_at: new Date().toISOString(),
-            },
-          ],
-          user,
-          { skipSound: true, forceBanner: true }
-        );
-        setPushStatusMsg(res.reason ?? 'تعذر إظهار إشعار خارج المتصفح على هذا المتصفح.');
-      }
-    } finally {
-      setEnablingPush(false);
-    }
-  };
-
   if (checkingBootstrap) {
+    const brandTitle = systemSettings.system_name?.trim() || 'بازار كليوباترا';
     return (
-      <div className="min-h-screen bg-[#F6F5F0] flex items-center justify-center text-sm text-[#132238]">
-        جاري تهيئة النظام...
+      <div className="min-h-[100dvh] bg-[#F6F5F0] flex flex-col items-center justify-center gap-3 p-6 text-center">
+        <div className="w-14 h-14 rounded-2xl bg-[#132238] border border-[#C89B3C]/50 flex items-center justify-center text-[#E5BD67] overflow-hidden shadow-md">
+          {systemSettings.system_logo_url ? (
+            <img
+              src={systemSettings.system_logo_url}
+              alt={brandTitle}
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <Store className="w-6 h-6" />
+          )}
+        </div>
+        <div className="text-sm font-bold text-[#132238]">{brandTitle}</div>
+        <div className="text-xs text-slate-500">جاري تجهيز التطبيق...</div>
       </div>
     );
   }
 
   if (!user) {
+    if (!isOnline || Boolean(bootstrapError)) {
+      return (
+        <OfflineScreen
+          systemName={systemSettings.system_name}
+          systemLogoUrl={systemSettings.system_logo_url}
+          retrying={retryingOffline}
+          onRetry={async () => {
+            setRetryingOffline(true);
+            try {
+              await checkBootstrapStatus();
+            } finally {
+              setRetryingOffline(false);
+            }
+          }}
+        />
+      );
+    }
+
     return (
       <AuthScreen
         needsBootstrap={needsBootstrap}
@@ -1783,172 +1866,120 @@ export default function App() {
               </button>
 
               {notifOpen && (
-                <div className="fixed sm:absolute left-3 sm:left-0 top-14 sm:top-auto sm:mt-2 w-[min(22rem,calc(100vw-1.5rem))] bg-white border border-[#E5E1D8] rounded-xl shadow-lg z-50 overflow-hidden">
-                  <div className="px-4 py-2.5 border-b border-[#E5E1D8] flex items-center justify-between bg-[#FAF8F3]">
-                    <span className="text-xs font-bold text-[#132238]">الإشعارات والتنبيهات النشطة</span>
-                    {notifications.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (user) {
-                            dismissAlertItems(notifications, user.id);
-                          }
-                          setNotifications([]);
-                          void apiFetch('/api/alerts/clear', { method: 'POST' }).catch(() => {});
-                        }}
-                        className="text-[11px] text-slate-500 hover:text-[#132238] cursor-pointer"
-                      >
-                        إخفاء الكل
-                      </button>
-                    )}
-                  </div>
-
-                  {/* External Phone & Desktop OS Push & Sound Control Strip */}
-                  <div className="px-3.5 py-2.5 border-b border-[#E5E1D8] bg-[#FAF8F3]/60 space-y-2">
-                    {userNotifChoice !== 'accepted' || notifPermission === 'default' ? (
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={enablingPush}
-                          onClick={() => void handleEnableOsNotifications(true)}
-                          className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#132238] hover:bg-[#1C3150] text-white text-[11px] font-bold disabled:opacity-60 cursor-pointer"
-                        >
-                          <BellRing className="w-3.5 h-3.5 text-[#E5BD67]" />
-                          <span>{enablingPush ? 'جاري التفعيل...' : 'تفعيل إشعارات الشاشة وصوت الجهاز'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleSendTestPush()}
-                          className="px-2.5 py-1.5 rounded-lg bg-white border border-[#D8D3C8] hover:border-[#132238] text-[#132238] text-[11px] font-semibold cursor-pointer shrink-0"
-                        >
-                          تجربة
-                        </button>
-                      </div>
-                    ) : notifPermission === 'denied' ? (
-                      <div className="space-y-1.5 text-[11px]">
-                        <div className="text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-relaxed">
-                          إذن إشعارات المتصفح محظور حالياً؛ اسمح بالإشعارات من إعدادات الموقع بجانب رابط الصفحة ليظهر الإشعار على شاشة الهاتف بصوت الجهاز.
-                        </div>
-                        <button
-                          type="button"
-                          disabled={enablingPush}
-                          onClick={() => void handleSendTestPush()}
-                          className="w-full px-2.5 py-1 rounded-md bg-white border border-[#D8D3C8] hover:border-[#132238] text-[#132238] font-semibold cursor-pointer"
-                        >
-                          تجربة الإشعار والصوت
-                        </button>
-                      </div>
-                    ) : notifPermission === 'granted' && !pushSubscribed ? (
-                      <div className="space-y-1.5 text-[11px]">
-                        <div className="text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-relaxed">
-                          الإذن مسموح من الموقع، لكن ربط الإشعارات خارج المتصفح غير مكتمل على هذا الجهاز.
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={enablingPush}
-                            onClick={() => void handleEnableOsNotifications(true)}
-                            className="flex-1 px-2.5 py-1.5 rounded-md bg-[#132238] hover:bg-[#1C3150] text-white font-semibold cursor-pointer disabled:opacity-60"
-                          >
-                            {enablingPush ? 'جاري الربط...' : 'إعادة ربط إشعارات خارج المتصفح'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={enablingPush}
-                            onClick={() => void handleSendTestPush()}
-                            className="px-2.5 py-1.5 rounded-md bg-white border border-[#D8D3C8] hover:border-[#132238] text-[#132238] font-semibold cursor-pointer shrink-0"
-                          >
-                            تجربة
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="space-y-1.5 text-[11px]">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-emerald-700">
-                            {notifPermission === 'granted'
-                              ? '✓ إشعارات شاشة الهاتف وصوت الجهاز مفعّلة'
-                              : '✓ التنبيهات الداخلية مفعّلة'}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={enablingPush}
-                            onClick={() => void handleSendTestPush(0)}
-                            className="px-2.5 py-1 rounded-md bg-white border border-[#D8D3C8] hover:border-[#132238] text-[#132238] font-semibold cursor-pointer shrink-0 disabled:opacity-60"
-                          >
-                            تجربة الآن
-                          </button>
-                        </div>
-                        {notifPermission === 'granted' && pushSubscribed && (
-                          <button
-                            type="button"
-                            disabled={enablingPush}
-                            onClick={() => void handleSendTestPush(10)}
-                            className="w-full px-2.5 py-1.5 rounded-md bg-[#132238] hover:bg-[#1C3150] text-white font-semibold cursor-pointer disabled:opacity-60"
-                          >
-                            {enablingPush
-                              ? 'اخرج من التطبيق الآن (خلال 10 ثوانٍ)...'
-                              : 'اختبار إشعار منبثق بعد الخروج (10 ثوانٍ)'}
-                          </button>
-                        )}
-                      </div>
-                    )}
-                    {pushStatusMsg && (
-                      <div className="text-[11px] text-[#132238] font-medium leading-relaxed">{pushStatusMsg}</div>
-                    )}
-                    <div className="space-y-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setShowPhonePushGuide((v) => !v)}
-                        className="text-[10px] font-bold text-[#9A7222] hover:text-[#132238] underline cursor-pointer"
-                      >
-                        {showPhonePushGuide
-                          ? 'إخفاء خطوات ظهور الإشعار المنبثق وفي الخلفية ▲'
-                          : 'مهم للهاتف: طريقة تفعيل الإشعار المنبثق والعمل بعد حذف التطبيق من الخلفية ▼'}
-                      </button>
-                      {showPhonePushGuide && (
-                        <ol className="text-[10px] text-slate-600 bg-white border border-[#E5E1D8] rounded-lg p-2.5 space-y-1 list-decimal list-inside leading-relaxed">
-                          <li>
-                            من إعدادات الهاتف ← التطبيقات ← إدارة التطبيقات ← اختر المتصفح والتطبيق المثبّت، وفعّل <strong>التشغيل التلقائي</strong>.
-                          </li>
-                          <li>
-                            من نفس الصفحة ← موفّر البطارية ← اختر <strong>بلا قيود</strong> حتى لا يوقف النظام الإشعارات عند حذف التطبيق من الخلفية.
-                          </li>
-                          <li>
-                            من نفس الصفحة ← الإشعارات ← فعّل <strong>الإشعارات العائمة (المنبثقة)</strong> و<strong>إشعارات شاشة القفل</strong> والصوت والاهتزاز لتظهر أعلى الشاشة مثل باقي التطبيقات.
-                          </li>
-                        </ol>
+                <div className="fixed sm:absolute left-3 sm:left-0 top-14 sm:top-auto sm:mt-2 w-[min(22rem,calc(100vw-1.5rem))] bg-white border border-[#E5E1D8] rounded-2xl shadow-xl z-50 overflow-hidden">
+                  <div className="px-4 py-3 border-b border-[#E5E1D8] flex items-center justify-between gap-2 bg-[#FAF8F3]">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-xs font-bold text-[#132238]">الإشعارات</span>
+                      {notifications.length > 0 && (
+                        <span className="text-[11px] font-semibold text-[#9A7222] font-mono-num">
+                          · {notifications.length}
+                        </span>
                       )}
                     </div>
-
-                    <NotificationSoundControls
-                      soundMode={soundMode}
-                      customAudioMeta={customAudioMeta}
-                      isCustomPlaying={isCustomAudioPlaying}
-                      onChangeSoundMode={handleChangeSoundMode}
-                      onUploadCustomAudio={handleUploadCustomAudio}
-                      onClearCustomAudio={handleClearCustomAudio}
-                    />
+                    <div className="flex items-center gap-2 shrink-0">
+                      {notifications.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (user) {
+                              dismissAlertItems(notifications, user.id);
+                            }
+                            setNotifications([]);
+                            void apiFetch('/api/alerts/clear', { method: 'POST', keepalive: true }).catch(() => {});
+                          }}
+                          className="text-[11px] font-semibold text-slate-600 hover:text-[#132238] px-2 py-1 rounded-lg hover:bg-[#EDE9DF] transition-colors cursor-pointer"
+                        >
+                          مسح الكل
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowSoundSettings((v) => !v)}
+                        className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                          showSoundSettings
+                            ? 'bg-[#132238] text-white border-[#132238]'
+                            : 'bg-white text-[#132238] border-[#E5E1D8] hover:border-[#132238]'
+                        }`}
+                        title="إعدادات صوت الإشعارات"
+                        aria-label="إعدادات صوت الإشعارات"
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="max-h-72 overflow-y-auto divide-y divide-[#F0EDE6]">
+                  {(notifPermission === 'default' || (notifPermission !== 'granted' && userNotifChoice === 'declined')) && (
+                    <div className="px-3.5 py-2.5 border-b border-[#E5E1D8] bg-[#FAF8F3]/70">
+                      <button
+                        type="button"
+                        disabled={enablingPush}
+                        onClick={() => void handleEnableOsNotifications(true)}
+                        className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-[#132238] hover:bg-[#1C3150] text-white text-xs font-bold disabled:opacity-60 cursor-pointer transition-colors"
+                      >
+                        <BellRing className="w-3.5 h-3.5 text-[#E5BD67]" />
+                        <span>{enablingPush ? 'جاري التفعيل...' : 'تفعيل الإشعارات المنبثقة'}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {showSoundSettings && (
+                    <div className="px-3.5 pb-3 pt-1 border-b border-[#E5E1D8] bg-[#FAF8F3]/60">
+                      <NotificationSoundControls
+                        soundMode={soundMode}
+                        customAudioMeta={customAudioMeta}
+                        isCustomPlaying={isCustomAudioPlaying}
+                        onChangeSoundMode={handleChangeSoundMode}
+                        onUploadCustomAudio={handleUploadCustomAudio}
+                        onClearCustomAudio={handleClearCustomAudio}
+                      />
+                    </div>
+                  )}
+
+                  <div className="max-h-80 overflow-y-auto divide-y divide-[#F0EDE6]">
                     {notifications.length === 0 ? (
-                      <div className="p-5 text-center text-xs text-slate-500">لا توجد تنبيهات نشطة حالياً</div>
+                      <div className="py-8 px-4 text-center space-y-2">
+                        <div className="w-10 h-10 mx-auto rounded-xl bg-[#FAF8F3] border border-[#E5E1D8] flex items-center justify-center text-slate-400">
+                          <Bell className="w-4 h-4" />
+                        </div>
+                        <div className="text-xs font-medium text-slate-500">لا توجد إشعارات جديدة</div>
+                      </div>
                     ) : (
-                      notifications.map((n) => (
-                        <button
-                          key={n.id}
-                          type="button"
-                          onClick={() => handleNotificationClick(n)}
-                          className="w-full text-right p-3 text-xs space-y-1 hover:bg-[#FAF8F3] transition-colors cursor-pointer block"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-[#132238]">{n.title}</span>
-                            <span className="text-[10px] font-semibold text-[#9A7222] shrink-0">عرض ←</span>
-                          </div>
-                          <div className="text-slate-600 line-clamp-2">{n.message}</div>
-                        </button>
-                      ))
+                      notifications.map((n) => {
+                        const kindIcon =
+                          n.kind === 'CHAT' ? (
+                            <MessageSquare className="w-4 h-4 text-[#132238]" />
+                          ) : n.kind === 'SALE' ? (
+                            <ShoppingCart className="w-4 h-4 text-emerald-700" />
+                          ) : n.kind === 'DAMAGE' || n.kind === 'LOW_STOCK' ? (
+                            <AlertTriangle className="w-4 h-4 text-amber-700" />
+                          ) : n.kind === 'NOTE' ? (
+                            <FileText className="w-4 h-4 text-[#132238]" />
+                          ) : (
+                            <RotateCcw className="w-4 h-4 text-[#9A7222]" />
+                          );
+
+                        return (
+                          <button
+                            key={n.id}
+                            type="button"
+                            onClick={() => handleNotificationClick(n)}
+                            className="w-full text-right px-3.5 py-3 min-h-[56px] hover:bg-[#FAF8F3] active:bg-[#F3EFE5] transition-colors cursor-pointer flex items-start gap-3"
+                          >
+                            <div className="w-8 h-8 rounded-xl bg-[#FAF8F3] border border-[#E5E1D8] flex items-center justify-center shrink-0 mt-0.5">
+                              {kindIcon}
+                            </div>
+                            <div className="flex-1 min-w-0 space-y-0.5 text-xs">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold text-[#132238] truncate">{n.title}</span>
+                                <span className="text-[10px] text-slate-400 font-mono-num shrink-0">
+                                  {formatTimeOnly(n.created_at)}
+                                </span>
+                              </div>
+                              <div className="text-slate-600 line-clamp-2 leading-relaxed">{n.message}</div>
+                            </div>
+                          </button>
+                        );
+                      })
                     )}
                   </div>
                 </div>
@@ -1982,6 +2013,11 @@ export default function App() {
 
         {/* Viewport Workspace */}
         <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto space-y-4">
+          {!isOnline && (
+            <OfflineBanner
+              onRetry={() => void loadAllData(user)}
+            />
+          )}
           {/* Breadcrumb Trail (SRS Figures 1-4) */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
             <span>{breadcrumbMap[activeTab]}</span>
@@ -2187,6 +2223,7 @@ export default function App() {
               systemSettings={systemSettings}
               onSettingsUpdated={async (next) => {
                 setSystemSettings(next);
+                saveCachedSystemSettings(next);
                 setChatSettings({
                   group_avatar_url: next.group_avatar_url ?? next.system_logo_url ?? null,
                   team_avatar_url: next.team_avatar_url ?? next.system_logo_url ?? null,

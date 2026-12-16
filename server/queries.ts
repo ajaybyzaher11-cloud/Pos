@@ -1412,7 +1412,57 @@ export async function insertActivityNotification(params: {
   return notification;
 }
 
-export async function clearActivityAlertsForUser(userId: number): Promise<number> {
+export function getServerAlertDismissKeys(n: LiveNotification): string[] {
+  const keys = [`id:${n.id}`];
+  if (n.ref_id !== undefined && n.ref_id !== null) {
+    if (n.kind === 'LOW_STOCK') {
+      keys.push(`low:${n.ref_id}:${n.created_at}`);
+    } else {
+      keys.push(`ref:${n.kind}:${n.ref_id}`);
+    }
+  }
+  return keys;
+}
+
+export async function dismissAlertKeysForUser(userId: number, rawKeys: string[]): Promise<number> {
+  const uniqueKeys = Array.from(
+    new Set(
+      rawKeys
+        .filter((k): k is string => typeof k === 'string')
+        .map((k) => k.trim())
+        .filter((k) => k.length > 0 && k.length <= 200)
+    )
+  ).slice(0, 200);
+
+  if (uniqueKeys.length === 0) return 0;
+  const now = new Date().toISOString();
+  for (const key of uniqueKeys) {
+    await dbRun(
+      `INSERT INTO user_dismissed_alerts (user_id, dismiss_key, created_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(user_id, dismiss_key) DO NOTHING`,
+      [userId, key, now]
+    );
+  }
+  return uniqueKeys.length;
+}
+
+export async function clearActivityAlertsForUser(
+  userId: number,
+  role?: UserRole,
+  perms?: SellerPermissions
+): Promise<number> {
+  if (role && perms) {
+    const active = await buildActiveAlertsForUser(role, userId, perms);
+    if (active.length > 0) {
+      const keysToDismiss: string[] = [];
+      for (const item of active) {
+        keysToDismiss.push(...getServerAlertDismissKeys(item));
+      }
+      await dismissAlertKeysForUser(userId, keysToDismiss);
+    }
+  }
+
   const maxRow = await dbGet<{ max_id: number }>('SELECT COALESCE(MAX(id), 0) AS max_id FROM activity_notifications');
   const maxId = Number(maxRow?.max_id ?? 0);
   const now = new Date().toISOString();
@@ -1733,8 +1783,18 @@ export async function buildActiveAlertsForUser(
     }
   }
 
-  alerts.sort((a, b) => b.created_at.localeCompare(a.created_at));
-  return alerts.slice(0, 35);
+  const dismissedRows = await dbAll<{ dismiss_key: string }>(
+    'SELECT dismiss_key FROM user_dismissed_alerts WHERE user_id = ?',
+    [userId]
+  );
+  const dismissedKeys = new Set(dismissedRows.map((r) => r.dismiss_key));
+  const visibleAlerts =
+    dismissedKeys.size === 0
+      ? alerts
+      : alerts.filter((a) => !getServerAlertDismissKeys(a).some((k) => dismissedKeys.has(k)));
+
+  visibleAlerts.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  return visibleAlerts.slice(0, 35);
 }
 
 export async function listExchangeRates(): Promise<CurrencyExchangeRate[]> {

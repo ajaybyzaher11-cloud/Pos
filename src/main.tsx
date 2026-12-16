@@ -13,6 +13,9 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       hadInitialController = true;
       return;
     }
+    if (navigator.onLine === false) {
+      return;
+    }
     if (refreshingOnUpdate) return;
     refreshingOnUpdate = true;
     window.location.reload();
@@ -22,16 +25,25 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
 const updateSW = registerSW({
   immediate: true,
   onNeedRefresh() {
-    void updateSW(true);
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      void updateSW(true);
+    }
   },
   onRegisteredSW(_swUrl, registration) {
     if (!registration) return;
-    void registration.update().catch(() => {});
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      void registration.update().catch(() => {});
+    }
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') {
+        if (document.visibilityState === 'visible' && navigator.onLine !== false) {
           void registration.update().catch(() => {});
         }
+      });
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', () => {
+        void registration.update().catch(() => {});
       });
     }
   },

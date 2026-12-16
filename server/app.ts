@@ -33,6 +33,7 @@ import {
   buildSuperAdminProfitSummary,
   buildSuppliersDashboardData,
   clearActivityAlertsForUser,
+  dismissAlertKeysForUser,
   getUnreadChatSummary,
   getUnseenDamageCount,
   getUserById,
@@ -665,11 +666,25 @@ export function createExpressApp(): express.Express {
   );
 
   app.post(
+    '/api/alerts/dismiss',
+    requireAuth,
+    asyncHandler(async (req: AuthedRequest, res: Response) => {
+      const actor = req.authUser!;
+      const rawKeys = Array.isArray(req.body?.keys) ? req.body.keys : [];
+      const count = await dismissAlertKeysForUser(actor.id, rawKeys);
+      if (count > 0) {
+        broadcastSync(['alerts'], undefined, [actor.id]);
+      }
+      res.json({ dismissed: true, count });
+    })
+  );
+
+  app.post(
     '/api/alerts/clear',
     requireAuth,
     asyncHandler(async (req: AuthedRequest, res: Response) => {
       const actor = req.authUser!;
-      const clearedId = await clearActivityAlertsForUser(actor.id);
+      const clearedId = await clearActivityAlertsForUser(actor.id, actor.role, actor.custom_permissions);
       broadcastSync(['alerts'], undefined, [actor.id]);
       res.json({ cleared: true, last_cleared_id: clearedId });
     })
@@ -911,6 +926,7 @@ export function createExpressApp(): express.Express {
         await tx.run('UPDATE supplier_orders SET created_by = NULL WHERE created_by = ?', [targetId]);
         await tx.run('DELETE FROM chat_messages WHERE sender_id = ? OR receiver_id = ?', [targetId, targetId]);
         await tx.run('DELETE FROM note_reads WHERE user_id = ?', [targetId]);
+        await tx.run('DELETE FROM user_dismissed_alerts WHERE user_id = ?', [targetId]);
         await tx.run('DELETE FROM users WHERE id = ?', [targetId]);
       });
 
@@ -3032,6 +3048,7 @@ export function createExpressApp(): express.Express {
           await tx.exec(
             `TRUNCATE TABLE
               activity_notifications,
+              user_dismissed_alerts,
               user_notification_cursors,
               chat_reads,
               chat_messages,
@@ -3057,6 +3074,7 @@ export function createExpressApp(): express.Express {
         } else {
           const sqliteTables = [
             'activity_notifications',
+            'user_dismissed_alerts',
             'user_notification_cursors',
             'chat_reads',
             'chat_messages',

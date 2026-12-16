@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowUpDown, Calculator, Check, FileDown, FolderPlus, Plus, Printer, Receipt, RefreshCw, Shield, Trash2, Truck, Users, X } from 'lucide-react';
+import { ArrowUpDown, Calculator, Check, FileDown, Plus, Printer, Receipt, RefreshCw, Shield, Trash2, Truck, Users, X } from 'lucide-react';
 import { apiFetch, formatMoney } from '../api.ts';
 import { ArabicPeriodSelector } from './ArabicPeriodSelector.tsx';
 import { SmartNumberInput } from './SmartNumberInput.tsx';
@@ -345,7 +345,7 @@ export const SuperAdminProfitSettlement: React.FC<SuperAdminProfitSettlementProp
 
   const handleAddExpensesGroup = async (e: React.FormEvent) => {
     e.preventDefault();
-    await saveExpensesGroup(false);
+    await saveExpensesGroup(true);
   };
 
   const handleDeleteExpense = async (id: number) => {
@@ -476,7 +476,6 @@ export const SuperAdminProfitSettlement: React.FC<SuperAdminProfitSettlementProp
         <div className="p-4 bg-[#FAF8F3] border-b border-[#E5E1D8]">
           <ArabicPeriodSelector
             compact
-            showShortcuts={false}
             value={{
               period,
               selectedDay,
@@ -1251,28 +1250,14 @@ export const SuperAdminProfitSettlement: React.FC<SuperAdminProfitSettlementProp
                     إضافة بند آخر تحت نفس المسمى
                   </button>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="submit"
-                      disabled={savingExpense || printingReport}
-                      className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-white border border-[#132238] text-[#132238] hover:bg-slate-50 text-xs font-bold rounded-lg disabled:opacity-50 cursor-pointer"
-                    >
-                      <FolderPlus className="w-4 h-4" />
-                      {savingExpense ? 'جاري الحفظ...' : `حفظ البنود (${expenseDraftItems.length})`}
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={savingExpense || printingReport}
-                      onClick={() => void saveExpensesGroup(true)}
-                      className="inline-flex items-center gap-1.5 px-5 py-2.5 bg-[#132238] hover:bg-[#1C3150] text-white text-xs font-bold rounded-lg disabled:opacity-50 cursor-pointer"
-                    >
-                      <Printer className="w-4 h-4 text-[#E5BD67]" />
-                      {savingExpense
-                        ? 'جاري الحفظ والطباعة...'
-                        : `حفظ وطباعة التقرير (${expenseDraftItems.length})`}
-                    </button>
-                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingExpense || printingReport}
+                    className="inline-flex items-center gap-1.5 px-5 py-2.5 bg-[#132238] hover:bg-[#1C3150] text-white text-xs font-bold rounded-lg disabled:opacity-50 cursor-pointer"
+                  >
+                    <Printer className="w-4 h-4 text-[#E5BD67]" />
+                    {savingExpense || printingReport ? 'جاري الحفظ والطباعة...' : 'حفظ وطباعة'}
+                  </button>
                 </div>
               </form>
 

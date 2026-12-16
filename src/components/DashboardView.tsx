@@ -116,7 +116,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ data, loading, onN
             [
               { id: 'today', label: 'اليوم' },
               { id: 'month', label: 'الشهر' },
-              { id: 'total', label: 'الكلي' },
+              { id: 'total', label: 'الكل' },
             ] as const
           ).map((tab) => (
             <button

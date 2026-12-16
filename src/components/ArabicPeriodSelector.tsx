@@ -28,20 +28,6 @@ export function getIsoDateOffset(baseIso: string, deltaDays: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
-export function getPreviousMonthSameDay(baseIso: string): string {
-  const [y, m, d] = baseIso.split('-').map(Number);
-  const probe = new Date(Date.UTC(y || new Date().getUTCFullYear(), (m || 1) - 2, 1));
-  const lastDay = new Date(Date.UTC(probe.getUTCFullYear(), probe.getUTCMonth() + 1, 0)).getUTCDate();
-  const clamped = Math.min(d || 1, lastDay);
-  return new Date(Date.UTC(probe.getUTCFullYear(), probe.getUTCMonth(), clamped)).toISOString().slice(0, 10);
-}
-
-export function getLastMonthStr(todayIso: string): string {
-  const [y, m] = todayIso.split('-').map(Number);
-  const dt = new Date(Date.UTC(y || new Date().getUTCFullYear(), (m || 1) - 2, 1));
-  return dt.toISOString().slice(0, 7);
-}
-
 function buildYearList(focusYears: number[]): string[] {
   const currentY = new Date().getUTCFullYear();
   const minY = Math.min(currentY - 5, ...focusYears.filter((n) => Number.isFinite(n) && n > 2000));
@@ -85,15 +71,12 @@ export interface ArabicPeriodValue {
 interface ArabicPeriodSelectorProps {
   value: ArabicPeriodValue;
   onChange: (next: ArabicPeriodValue) => void;
-  showShortcuts?: boolean;
   compact?: boolean;
 }
 
 export const ArabicPeriodSelector: React.FC<ArabicPeriodSelectorProps> = ({
   value,
   onChange,
-  showShortcuts = true,
-  compact = false,
 }) => {
   const todayStr = new Date().toISOString().slice(0, 10);
   const currentMonthStr = todayStr.slice(0, 7);
@@ -129,7 +112,7 @@ export const ArabicPeriodSelector: React.FC<ArabicPeriodSelectorProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* Period Type Tabs: يوم | شهر | سنة | فترة من - إلى | الكلي */}
+      {/* Period Type Tabs: يوم | شهر | سنة | من - إلى | الكل */}
       <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 p-1.5 bg-[#FAF8F3] border border-[#E5E1D8] rounded-xl">
         {(
           [
@@ -137,7 +120,7 @@ export const ArabicPeriodSelector: React.FC<ArabicPeriodSelectorProps> = ({
             { id: 'month', label: 'شهر' },
             { id: 'year', label: 'سنة' },
             { id: 'range', label: 'من - إلى' },
-            { id: 'total', label: 'الكلي' },
+            { id: 'total', label: 'الكل' },
           ] as const
         ).map((tab) => (
           <button
@@ -421,65 +404,6 @@ export const ArabicPeriodSelector: React.FC<ArabicPeriodSelectorProps> = ({
         </div>
       )}
 
-      {/* Quick Date Shortcuts */}
-      {showShortcuts && (
-        <div className={`flex flex-wrap items-center gap-1.5 ${compact ? 'text-[11px]' : 'text-xs'}`}>
-          <span className="text-slate-500 font-semibold ml-1">اختصار سريع:</span>
-          <button
-            type="button"
-            onClick={() => patchValue({ period: 'today', selectedDay: todayStr })}
-            className="px-2.5 py-1 bg-[#FAF8F3] border border-[#D8D3C8] hover:border-[#132238] rounded-md font-semibold text-[#132238] cursor-pointer"
-          >
-            اليوم
-          </button>
-          <button
-            type="button"
-            onClick={() => patchValue({ period: 'today', selectedDay: getIsoDateOffset(todayStr, -1) })}
-            className="px-2.5 py-1 bg-[#FAF8F3] border border-[#D8D3C8] hover:border-[#132238] rounded-md font-semibold text-[#132238] cursor-pointer"
-          >
-            أمس
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              patchValue({
-                period: 'today',
-                selectedDay: getPreviousMonthSameDay(value.selectedDay || todayStr),
-              })
-            }
-            className="px-2.5 py-1 bg-[#FAF8F3] border border-[#D8D3C8] hover:border-[#132238] rounded-md font-semibold text-[#132238] cursor-pointer"
-          >
-            نفس اليوم الشهر الماضي
-          </button>
-          <button
-            type="button"
-            onClick={() => patchValue({ period: 'month', selectedMonth: currentMonthStr })}
-            className="px-2.5 py-1 bg-[#FAF8F3] border border-[#D8D3C8] hover:border-[#132238] rounded-md font-semibold text-[#132238] cursor-pointer"
-          >
-            الشهر الحالي
-          </button>
-          <button
-            type="button"
-            onClick={() => patchValue({ period: 'month', selectedMonth: getLastMonthStr(todayStr) })}
-            className="px-2.5 py-1 bg-[#FAF8F3] border border-[#D8D3C8] hover:border-[#132238] rounded-md font-semibold text-[#132238] cursor-pointer"
-          >
-            الشهر الماضي
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              patchValue({
-                period: 'range',
-                fromDate: `${currentMonthStr}-01`,
-                toDate: todayStr,
-              })
-            }
-            className="px-2.5 py-1 bg-[#FAF8F3] border border-[#D8D3C8] hover:border-[#132238] rounded-md font-semibold text-[#132238] cursor-pointer"
-          >
-            من بداية الشهر ← اليوم
-          </button>
-        </div>
-      )}
     </div>
   );
 };

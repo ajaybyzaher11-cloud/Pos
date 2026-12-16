@@ -2216,6 +2216,30 @@ export function createExpressApp(): express.Express {
     })
   );
 
+  app.post(
+    '/api/super-admin/expenses/bulk-delete',
+    requireAuth,
+    requireSuperAdmin,
+    asyncHandler(async (req: AuthedRequest, res: Response) => {
+      const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+      const ids: number[] = Array.from(
+        new Set(
+          rawIds
+            .map((v: unknown) => Number(v))
+            .filter((n: number) => Number.isInteger(n) && n > 0)
+        )
+      );
+      if (ids.length === 0) {
+        res.status(400).json({ error: 'يرجى تحديد بند واحد على الأقل للحذف' });
+        return;
+      }
+      const placeholders = ids.map(() => '?').join(',');
+      await dbRun(`DELETE FROM bazaar_expenses WHERE id IN (${placeholders})`, ids);
+      broadcastSync(['expenses', 'stocktaking', 'reports'], ['SUPER_ADMIN']);
+      res.json({ deleted: true, deletedCount: ids.length });
+    })
+  );
+
   // ---------- Operational Notes & Live Chat ----------
 
   app.get(

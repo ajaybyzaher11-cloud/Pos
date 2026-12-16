@@ -545,7 +545,7 @@ export const PosView: React.FC<PosViewProps> = ({
         <button
           type="button"
           onClick={scrollToCart}
-          className="lg:hidden fixed bottom-3 left-3 right-3 z-30 flex items-center justify-between gap-3 bg-[#132238] text-white rounded-xl px-4 py-3 text-xs font-bold shadow-lg border border-[#C89B3C]/60 cursor-pointer"
+          className="lg:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 right-3 z-30 flex items-center justify-between gap-3 bg-[#132238] text-white rounded-xl px-4 py-3 text-xs font-bold shadow-lg border border-[#C89B3C]/60 cursor-pointer"
         >
           <span className="flex items-center gap-2 min-w-0 truncate">
             <ShoppingBag className="w-4 h-4 text-[#E5BD67] shrink-0" />
@@ -687,7 +687,7 @@ export const PosView: React.FC<PosViewProps> = ({
         </div>
 
         {/* Active Invoice Cart */}
-        <div id="pos-cart" className="lg:col-span-5 xl:col-span-4 bg-white border border-[#E5E1D8] rounded-xl p-5 space-y-4">
+        <div id="pos-cart" className="lg:col-span-5 xl:col-span-4 lg:sticky lg:top-20 bg-white border border-[#E5E1D8] rounded-xl p-4 sm:p-5 space-y-4">
           <div className="flex items-center justify-between pb-3 border-b border-[#E5E1D8]">
             <div className="flex items-center gap-2">
               <ShoppingBag className="w-5 h-5 text-[#C89B3C]" />

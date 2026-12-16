@@ -1572,9 +1572,9 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F6F5F0] flex overflow-x-hidden">
+    <div className="min-h-[100dvh] bg-[#F6F5F0] flex overflow-x-clip">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex w-64 bg-[#132238] text-white flex-col justify-between shrink-0 lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto">
+      <aside className="hidden lg:flex w-64 bg-[#132238] text-white flex-col justify-between shrink-0 lg:sticky lg:top-0 lg:h-[100dvh] lg:overflow-y-auto overscroll-contain">
         <div>
           <div className="px-5 py-6 border-b border-white/10 flex items-center gap-3">
             <div className="w-10 h-10 rounded-lg bg-[#C89B3C]/20 border border-[#C89B3C]/40 flex items-center justify-center text-[#E5BD67] overflow-hidden shrink-0">
@@ -1664,7 +1664,7 @@ export default function App() {
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="w-72 max-w-[85vw] bg-[#132238] text-white flex flex-col justify-between p-4 overflow-y-auto">
+          <div className="w-72 max-w-[85vw] bg-[#132238] text-white flex flex-col justify-between p-4 pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto overscroll-contain">
             <div>
               <div className="flex items-center justify-between gap-2 pb-4 border-b border-white/10">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -1757,7 +1757,7 @@ export default function App() {
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Header */}
-        <header className="bg-white border-b border-[#E5E1D8] px-4 lg:px-6 py-3 flex items-center justify-between gap-3 sticky top-0 z-30">
+        <header className="bg-white border-b border-[#E5E1D8] px-3 sm:px-4 lg:px-6 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-3 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -1866,7 +1866,7 @@ export default function App() {
               </button>
 
               {notifOpen && (
-                <div className="fixed sm:absolute left-3 sm:left-0 top-14 sm:top-auto sm:mt-2 w-[min(22rem,calc(100vw-1.5rem))] bg-white border border-[#E5E1D8] rounded-2xl shadow-xl z-50 overflow-hidden">
+                <div className="fixed sm:absolute left-2 sm:left-0 top-14 sm:top-auto sm:mt-2 w-[min(22rem,calc(100vw-1rem))] max-h-[calc(100dvh-4.5rem)] flex flex-col bg-white border border-[#E5E1D8] rounded-2xl shadow-xl z-50 overflow-hidden">
                   <div className="px-4 py-3 border-b border-[#E5E1D8] flex items-center justify-between gap-2 bg-[#FAF8F3]">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="text-xs font-bold text-[#132238]">الإشعارات</span>
@@ -1935,7 +1935,7 @@ export default function App() {
                     </div>
                   )}
 
-                  <div className="max-h-80 overflow-y-auto divide-y divide-[#F0EDE6]">
+                  <div className="flex-1 min-h-0 max-h-[55dvh] sm:max-h-80 overflow-y-auto overscroll-contain divide-y divide-[#F0EDE6]">
                     {notifications.length === 0 ? (
                       <div className="py-8 px-4 text-center space-y-2">
                         <div className="w-10 h-10 mx-auto rounded-xl bg-[#FAF8F3] border border-[#E5E1D8] flex items-center justify-center text-slate-400">
@@ -2012,7 +2012,7 @@ export default function App() {
         </header>
 
         {/* Viewport Workspace */}
-        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto space-y-4">
+        <main className="flex-1 min-w-0 p-3 sm:p-4 lg:p-6 pb-[max(5rem,calc(env(safe-area-inset-bottom)+4rem))] lg:pb-6 max-w-[1440px] w-full mx-auto space-y-4">
           {!isOnline && (
             <OfflineBanner
               onRetry={() => void loadAllData(user)}

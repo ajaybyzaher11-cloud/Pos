@@ -64,8 +64,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#F6F5F0] flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white border border-[#E5E1D8] rounded-xl overflow-hidden">
+    <div className="min-h-[100dvh] bg-[#F6F5F0] flex items-center justify-center p-4 overflow-y-auto">
+      <div className="w-full max-w-md bg-white border border-[#E5E1D8] rounded-xl overflow-hidden my-auto">
         <div className="bg-[#132238] px-6 py-7 text-white">
           <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-lg bg-[#C89B3C]/20 border border-[#C89B3C]/40 flex items-center justify-center text-[#E5BD67] overflow-hidden shrink-0">

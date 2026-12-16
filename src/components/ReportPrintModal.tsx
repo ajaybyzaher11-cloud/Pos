@@ -227,8 +227,8 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 bg-black/55 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="w-full max-w-2xl bg-white rounded-t-2xl sm:rounded-xl border border-[#E5E1D8] overflow-hidden max-h-[92dvh] flex flex-col">
+    <div className="fixed inset-0 bg-black/55 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
+      <div className="w-full max-w-2xl bg-white rounded-t-2xl sm:rounded-xl border border-[#E5E1D8] overflow-hidden max-h-[92dvh] flex flex-col my-auto">
         {/* Header */}
         <div className="px-5 py-4 bg-[#132238] text-white flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5">
@@ -250,7 +250,7 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="p-4 sm:p-5 space-y-4 overflow-y-auto">
+        <div className="p-4 sm:p-5 space-y-4 overflow-y-auto overscroll-contain">
           {/* Period Mode Tabs */}
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center gap-1.5 p-1 bg-[#FAF8F3] border border-[#E5E1D8] rounded-xl">

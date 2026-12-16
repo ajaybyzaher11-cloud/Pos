@@ -730,7 +730,7 @@ export const NotesAndChatView: React.FC<NotesAndChatViewProps> = ({
             <span className="text-xs text-slate-500 shrink-0">سجل اليوم</span>
           </div>
 
-          <div className="p-4 flex-1 space-y-4 max-h-[480px] overflow-y-auto">
+          <div className="p-4 flex-1 space-y-4 max-h-[58dvh] xl:max-h-[480px] overflow-y-auto overscroll-contain">
             {adminNotes.length > 0 && (
               <div className="space-y-2.5">
                 <div className="text-xs font-bold text-slate-500">توجيهات الإدارة</div>
@@ -889,7 +889,7 @@ export const NotesAndChatView: React.FC<NotesAndChatViewProps> = ({
         {/* Live Chat Panel (WhatsApp Style) */}
         <div
           ref={chatSectionRef}
-          className={`xl:col-span-7 bg-white border border-[#E5E1D8] rounded-xl flex-col overflow-hidden min-h-[560px] ${
+          className={`xl:col-span-7 bg-white border border-[#E5E1D8] rounded-xl flex-col overflow-hidden min-h-[420px] sm:min-h-[540px] ${
             mobileSection === 'chat' ? 'flex' : 'hidden xl:flex'
           }`}
         >
@@ -1360,7 +1360,7 @@ export const NotesAndChatView: React.FC<NotesAndChatViewProps> = ({
                 </div>
               ) : (
                 <>
-                  <div className="flex-1 p-3 sm:p-4 space-y-3 overflow-y-auto max-h-[440px] bg-[#F6F5F0]/50">
+                  <div className="flex-1 p-3 sm:p-4 space-y-3 overflow-y-auto overscroll-contain max-h-[50dvh] sm:max-h-[440px] bg-[#F6F5F0]/50">
                     {messages.length === 0 ? (
                       <div className="h-full flex items-center justify-center text-sm text-slate-500 py-12">
                         {selectedThread.kind === 'monitor' ? 'لا توجد رسائل في هذه المحادثة.' : 'ابدأ المحادثة الآن...'}

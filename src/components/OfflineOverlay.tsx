@@ -17,8 +17,8 @@ export const OfflineScreen: React.FC<OfflineScreenProps> = ({
   const title = systemName?.trim() || 'بازار كليوباترا';
 
   return (
-    <div className="min-h-[100dvh] bg-[#F6F5F0] flex flex-col items-center justify-center p-5">
-      <div className="w-full max-w-sm bg-white border border-[#E5E1D8] rounded-3xl overflow-hidden shadow-lg">
+    <div className="min-h-[100dvh] bg-[#F6F5F0] flex flex-col items-center justify-center p-4 sm:p-5 overflow-y-auto">
+      <div className="w-full max-w-sm bg-white border border-[#E5E1D8] rounded-3xl overflow-hidden shadow-lg my-auto">
         <div className="bg-[#132238] px-6 py-5 text-white flex items-center gap-3">
           <div className="w-11 h-11 rounded-xl bg-[#C89B3C]/20 border border-[#C89B3C]/40 flex items-center justify-center text-[#E5BD67] overflow-hidden shrink-0">
             {systemLogoUrl ? (

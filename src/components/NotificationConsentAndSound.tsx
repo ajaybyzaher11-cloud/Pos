@@ -25,11 +25,11 @@ export const NotificationConsentModal: React.FC<NotificationConsentModalProps> =
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-[90] bg-black/45 backdrop-blur-[1px] flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-[90] bg-black/45 backdrop-blur-[1px] flex items-center justify-center p-4 overflow-y-auto">
       <div
         role="dialog"
         aria-modal="true"
-        className="w-[min(22rem,calc(100vw-2rem))] bg-white rounded-2xl border border-[#E5E1D8] shadow-2xl overflow-hidden p-5 text-center space-y-4"
+        className="w-[min(22rem,calc(100vw-2rem))] max-h-[90dvh] overflow-y-auto overscroll-contain my-auto bg-white rounded-2xl border border-[#E5E1D8] shadow-2xl p-5 text-center space-y-4"
       >
         <div className="w-11 h-11 mx-auto rounded-xl bg-[#132238] flex items-center justify-center shadow-sm">
           <BellRing className="w-5 h-5 text-[#E5BD67]" />

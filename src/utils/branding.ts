@@ -163,3 +163,267 @@ export async function cacheLogoDataUrlFromUrl(logoUrl: string): Promise<string |
 export function hasArabicText(text: string): boolean {
   return /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(text);
 }
+
+export interface ThemeColorConfig {
+  theme_primary_color: string;
+  theme_accent_color: string;
+  theme_bg_color: string;
+  invoice_primary_color: string;
+  invoice_accent_color: string;
+}
+
+export const DEFAULT_THEME_COLORS: ThemeColorConfig = {
+  theme_primary_color: '#132238',
+  theme_accent_color: '#C89B3C',
+  theme_bg_color: '#F6F5F0',
+  invoice_primary_color: '#132238',
+  invoice_accent_color: '#C89B3C',
+};
+
+export interface ThemePalettePreset {
+  id: string;
+  name: string;
+  description: string;
+  colors: ThemeColorConfig;
+}
+
+export const THEME_PRESETS: ThemePalettePreset[] = [
+  {
+    id: 'cleopatra-classic',
+    name: 'الأزرق الملكي والذهبي (الافتراضي)',
+    description: 'هوية بازار كليوباترا الكلاسيكية الفاخرة',
+    colors: { ...DEFAULT_THEME_COLORS },
+  },
+  {
+    id: 'emerald-gold',
+    name: 'الأخضر الزمردي والذهبي',
+    description: 'طابع فرعوني هادئ وواضح للقراءة',
+    colors: {
+      theme_primary_color: '#064E3B',
+      theme_accent_color: '#D4A039',
+      theme_bg_color: '#F3F7F4',
+      invoice_primary_color: '#064E3B',
+      invoice_accent_color: '#D4A039',
+    },
+  },
+  {
+    id: 'burgundy-sand',
+    name: 'العنابي الملكي والرملي',
+    description: 'فخامة شرقية دافئة للتطبيق والفواتير',
+    colors: {
+      theme_primary_color: '#5B1A2B',
+      theme_accent_color: '#C9964B',
+      theme_bg_color: '#FAF5F2',
+      invoice_primary_color: '#5B1A2B',
+      invoice_accent_color: '#C9964B',
+    },
+  },
+  {
+    id: 'obsidian-bronze',
+    name: 'الأسود الفحمي والبرونزي',
+    description: 'تباين عصري داكن مع لمسات برونزية',
+    colors: {
+      theme_primary_color: '#18181B',
+      theme_accent_color: '#D97706',
+      theme_bg_color: '#F4F4F5',
+      invoice_primary_color: '#18181B',
+      invoice_accent_color: '#D97706',
+    },
+  },
+  {
+    id: 'sapphire-copper',
+    name: 'الكحلي السماوي والنحاسي',
+    description: 'أزرق عميق مريح للعين مع تفاصيل نحاسية',
+    colors: {
+      theme_primary_color: '#0F3D5E',
+      theme_accent_color: '#C87D32',
+      theme_bg_color: '#F2F6FA',
+      invoice_primary_color: '#0F3D5E',
+      invoice_accent_color: '#C87D32',
+    },
+  },
+  {
+    id: 'plum-champagne',
+    name: 'الأرجواني الداكن والشامبين',
+    description: 'أناقة مميزة للهدايا والتحف والبازارات',
+    colors: {
+      theme_primary_color: '#3B1D5E',
+      theme_accent_color: '#D4A753',
+      theme_bg_color: '#F6F3FA',
+      invoice_primary_color: '#3B1D5E',
+      invoice_accent_color: '#D4A753',
+    },
+  },
+];
+
+let memoryThemeColors: ThemeColorConfig | null = null;
+
+function isValidHex(val: unknown): val is string {
+  return typeof val === 'string' && /^#[0-9a-fA-F]{6}$/.test(val.trim());
+}
+
+function normalizeHex(val: unknown, fallback: string): string {
+  return isValidHex(val) ? val.trim().toUpperCase() : fallback;
+}
+
+function hexToRgb(hex: string): { r: number; g: number; b: number } {
+  const clean = hex.replace('#', '');
+  return {
+    r: parseInt(clean.slice(0, 2), 16),
+    g: parseInt(clean.slice(2, 4), 16),
+    b: parseInt(clean.slice(4, 6), 16),
+  };
+}
+
+export function getRelativeLuminance(hex: string): number {
+  const { r, g, b } = hexToRgb(hex);
+  const toLinear = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+}
+
+export function getContrastTextColor(bgHex: string, darkText = '#132238'): string {
+  try {
+    return getRelativeLuminance(bgHex) > 0.36 ? darkText : '#FFFFFF';
+  } catch {
+    return '#FFFFFF';
+  }
+}
+
+export function mixHex(hexA: string, hexB: string, weightA: number): string {
+  try {
+    const a = hexToRgb(hexA);
+    const b = hexToRgb(hexB);
+    const w = Math.max(0, Math.min(1, weightA));
+    const r = Math.round(a.r * w + b.r * (1 - w));
+    const g = Math.round(a.g * w + b.g * (1 - w));
+    const bl = Math.round(a.b * w + b.b * (1 - w));
+    return `#${[r, g, bl].map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+  } catch {
+    return hexA;
+  }
+}
+
+export function resolveThemeColors(
+  partial?: Partial<{
+    theme_primary_color?: string | null;
+    theme_accent_color?: string | null;
+    theme_bg_color?: string | null;
+    invoice_primary_color?: string | null;
+    invoice_accent_color?: string | null;
+  }> | null
+): ThemeColorConfig {
+  const themePrimary = normalizeHex(
+    partial?.theme_primary_color,
+    DEFAULT_THEME_COLORS.theme_primary_color
+  );
+  const themeAccent = normalizeHex(
+    partial?.theme_accent_color,
+    DEFAULT_THEME_COLORS.theme_accent_color
+  );
+  const themeBg = normalizeHex(partial?.theme_bg_color, DEFAULT_THEME_COLORS.theme_bg_color);
+  const invoicePrimary = normalizeHex(partial?.invoice_primary_color, themePrimary);
+  const invoiceAccent = normalizeHex(partial?.invoice_accent_color, themeAccent);
+
+  return {
+    theme_primary_color: themePrimary,
+    theme_accent_color: themeAccent,
+    theme_bg_color: themeBg,
+    invoice_primary_color: invoicePrimary,
+    invoice_accent_color: invoiceAccent,
+  };
+}
+
+export function getActiveThemeColors(): ThemeColorConfig {
+  if (memoryThemeColors) return memoryThemeColors;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(CACHED_SYSTEM_SETTINGS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<ThemeColorConfig>;
+        return resolveThemeColors(parsed);
+      }
+    }
+  } catch {
+    // ignore storage read error
+  }
+  return { ...DEFAULT_THEME_COLORS };
+}
+
+export function getActiveInvoiceColors(): {
+  primary: string;
+  onPrimary: string;
+  accent: string;
+  accentLight: string;
+  badgeBg: string;
+  softBg: string;
+} {
+  const theme = getActiveThemeColors();
+  const primary = theme.invoice_primary_color;
+  const accent = theme.invoice_accent_color;
+  const onPrimary = getContrastTextColor(primary, '#0F172A');
+  const accentLight =
+    getRelativeLuminance(primary) > 0.36
+      ? mixHex(accent, '#0F172A', 0.65)
+      : mixHex(accent, '#FFFFFF', 0.68);
+  const badgeBg =
+    getRelativeLuminance(primary) > 0.36
+      ? mixHex(primary, '#0F172A', 0.85)
+      : mixHex(primary, '#FFFFFF', 0.86);
+  const softBg = mixHex(theme.theme_bg_color, '#FFFFFF', 0.55);
+  return { primary, onPrimary, accent, accentLight, badgeBg, softBg };
+}
+
+export function applySystemThemeColors(
+  partial?: Partial<{
+    theme_primary_color?: string | null;
+    theme_accent_color?: string | null;
+    theme_bg_color?: string | null;
+    invoice_primary_color?: string | null;
+    invoice_accent_color?: string | null;
+  }> | null
+): ThemeColorConfig {
+  const resolved = resolveThemeColors(partial);
+  memoryThemeColors = resolved;
+
+  if (typeof document !== 'undefined') {
+    const rootStyle = document.documentElement.style;
+    const primary = resolved.theme_primary_color;
+    const accent = resolved.theme_accent_color;
+    const bg = resolved.theme_bg_color;
+
+    const primaryHover = mixHex(primary, '#FFFFFF', 0.88);
+    const primaryInk =
+      getRelativeLuminance(primary) > 0.38 ? mixHex(primary, '#0F172A', 0.3) : primary;
+    const onPrimary = getContrastTextColor(primary, '#0F172A');
+    const accentHover = mixHex(accent, '#000000', 0.88);
+    const accentLight =
+      getRelativeLuminance(primary) > 0.36
+        ? mixHex(accent, '#0F172A', 0.6)
+        : mixHex(accent, '#FFFFFF', 0.7);
+    const onAccent = getContrastTextColor(accent, '#132238');
+    const surfaceSoft = mixHex(bg, '#FFFFFF', 0.55);
+
+    rootStyle.setProperty('--cb-primary', primary);
+    rootStyle.setProperty('--cb-primary-hover', primaryHover);
+    rootStyle.setProperty('--cb-ink', primaryInk);
+    rootStyle.setProperty('--cb-on-primary', onPrimary);
+    rootStyle.setProperty('--cb-accent', accent);
+    rootStyle.setProperty('--cb-accent-hover', accentHover);
+    rootStyle.setProperty('--cb-accent-light', accentLight);
+    rootStyle.setProperty('--cb-on-accent', onAccent);
+    rootStyle.setProperty('--cb-bg', bg);
+    rootStyle.setProperty('--cb-surface-soft', surfaceSoft);
+    rootStyle.setProperty('--cb-invoice-primary', resolved.invoice_primary_color);
+    rootStyle.setProperty('--cb-invoice-accent', resolved.invoice_accent_color);
+
+    const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.content = primary;
+    }
+  }
+
+  return resolved;
+}

@@ -7,7 +7,7 @@ import type {
   SuperAdminInvoiceCommission,
   SuperAdminProfitSummary,
 } from '../types.ts';
-import { getActiveBazaarName } from './branding.ts';
+import { getActiveBazaarName, getActiveInvoiceColors } from './branding.ts';
 
 interface ComputedRow extends SuperAdminCurrencyBreakdown {
   effective_rate: number | null;
@@ -146,13 +146,15 @@ export async function downloadSuperAdminPdfReport(options: {
   summary: SuperAdminProfitSummary;
   draftRates: Record<string, string>;
   ownerName: string;
+  sellerFilterName?: string;
   invoiceSortOrder?: 'asc' | 'desc';
 }) {
-  const { summary, draftRates, ownerName, invoiceSortOrder = 'asc' } = options;
+  const { summary, draftRates, ownerName, sellerFilterName, invoiceSortOrder = 'asc' } = options;
   if (typeof document !== 'undefined' && 'fonts' in document) {
     await document.fonts.ready;
   }
 
+  const colors = getActiveInvoiceColors();
   const live = computeLiveSummary(summary, draftRates);
   const sortedInvoiceCommissions = [...live.invoiceCommissions].sort((a, b) =>
     invoiceSortOrder === 'asc'
@@ -242,11 +244,11 @@ export async function downloadSuperAdminPdfReport(options: {
 
   const drawSectionHeader = (title: string) => {
     ensureSpace(70);
-    drawRect(MARGIN, y, CONTENT_W, 44, '#132238');
+    drawRect(MARGIN, y, CONTENT_W, 44, colors.primary);
     drawText(title, PAGE_W - MARGIN - 16, y + 22, {
       size: 20,
       weight: '700',
-      color: '#FFFFFF',
+      color: colors.onPrimary,
     });
     y += 54;
   };
@@ -255,23 +257,23 @@ export async function downloadSuperAdminPdfReport(options: {
   const periodValue = summary.period_value || summary.scope_label;
 
   const bazaarName = getActiveBazaarName();
-  // --- Header Banner (Req 4: التقرير المالي + نوع الفترة المختارة بوضوح للمقارنة) ---
-  drawRect(MARGIN, y, CONTENT_W, 128, '#132238');
-  drawRect(MARGIN, y + 122, CONTENT_W, 6, '#C89B3C');
+  // --- Header Banner (التقرير المالي + نوع الفترة المختارة + اسم البائع إن وُجد) ---
+  drawRect(MARGIN, y, CONTENT_W, 128, colors.primary);
+  drawRect(MARGIN, y + 122, CONTENT_W, 6, colors.accent);
   drawText(`${bazaarName} — التقرير المالي`, PAGE_W - MARGIN - 24, y + 36, {
     size: 30,
     weight: '700',
-    color: '#FFFFFF',
+    color: colors.onPrimary,
     maxWidth: CONTENT_W - 48,
   });
   drawText(
-    `نوع التقرير: ${reportTypeLabel} (${periodValue})`,
+    `نوع التقرير: ${reportTypeLabel} (${periodValue})${sellerFilterName ? `  ·  البائع: ${sellerFilterName}` : ''}`,
     PAGE_W - MARGIN - 24,
     y + 74,
     {
       size: 19,
       weight: '700',
-      color: '#E5BD67',
+      color: colors.accentLight,
     }
   );
   drawText(
@@ -281,7 +283,7 @@ export async function downloadSuperAdminPdfReport(options: {
     {
       size: 16,
       weight: '500',
-      color: '#CBD5E1',
+      color: colors.onPrimary,
     }
   );
   y += 150;
@@ -298,7 +300,7 @@ export async function downloadSuperAdminPdfReport(options: {
   const cardW = (CONTENT_W - cardGap * 3) / 4;
   kpiCards.forEach((k, idx) => {
     const cx = PAGE_W - MARGIN - cardW - idx * (cardW + cardGap);
-    drawRect(cx, y, cardW, 92, '#FAF8F3', '#E5E1D8');
+    drawRect(cx, y, cardW, 92, colors.softBg, '#E5E1D8');
     drawText(k.label, cx + cardW - 14, y + 28, { size: 15, weight: '600', color: '#475569' });
     drawText(k.value, cx + cardW - 14, y + 64, { size: 24, weight: '700', color: k.color });
   });
@@ -623,7 +625,7 @@ export async function downloadSuperAdminPdfReport(options: {
         y = MARGIN;
         drawExpHeader();
       }
-      drawRect(MARGIN, y, CONTENT_W, 38, '#FAF8F3', '#C89B3C');
+      drawRect(MARGIN, y, CONTENT_W, 38, colors.softBg, colors.accent);
       drawText(`المسمى: ${groupTitle} (${items.length} بند)`, PAGE_W - MARGIN - 14, y + 19, {
         size: 15,
         weight: '700',
@@ -829,7 +831,7 @@ export async function downloadSuperAdminPdfReport(options: {
     }
 
     ensureSpace(44);
-    drawRect(MARGIN, y, CONTENT_W, 40, '#FAF8F3', '#C89B3C');
+    drawRect(MARGIN, y, CONTENT_W, 40, colors.softBg, colors.accent);
     drawText(
       `الإجمالي: ${formatMoney(spTotals.total_cost_egp, 'ج.م')}  |  المسدد: ${formatMoney(spTotals.total_paid_egp, 'ج.م')}  |  المتبقي: ${formatMoney(spTotals.total_remaining_egp, 'ج.م')}`,
       PAGE_W - MARGIN - 14,
@@ -912,7 +914,7 @@ export async function downloadSuperAdminPdfReport(options: {
     pCtx.textAlign = 'center';
     pCtx.direction = 'rtl';
     pCtx.fillText(
-      `${bazaarName} — التقرير المالي  |  ${reportTypeLabel} (${periodValue})  |  صفحة ${idx + 1} من ${totalPages}`,
+      `${bazaarName} — التقرير المالي  |  ${reportTypeLabel} (${periodValue})${sellerFilterName ? `  |  البائع: ${sellerFilterName}` : ''}  |  صفحة ${idx + 1} من ${totalPages}`,
       PAGE_W / 2,
       PAGE_H - 42
     );
@@ -945,6 +947,7 @@ export async function downloadAdminCommissionPdfReport(options: {
   if (typeof document !== 'undefined' && 'fonts' in document) {
     await document.fonts.ready;
   }
+  const colors = getActiveInvoiceColors();
 
   const sortedInvoices = [...report.invoices].sort((a, b) =>
     invoiceSortOrder === 'asc'
@@ -1041,33 +1044,33 @@ export async function downloadAdminCommissionPdfReport(options: {
 
   const drawSectionHeader = (title: string) => {
     ensureSpace(70);
-    drawRect(MARGIN, y, CONTENT_W, 44, '#132238');
-    drawText(title, PAGE_W - MARGIN - 16, y + 22, { size: 20, weight: '700', color: '#FFFFFF' });
+    drawRect(MARGIN, y, CONTENT_W, 44, colors.primary);
+    drawText(title, PAGE_W - MARGIN - 16, y + 22, { size: 20, weight: '700', color: colors.onPrimary });
     y += 54;
   };
 
   const bazaarName = getActiveBazaarName();
   const periodLabel = report.period_label || report.date;
 
-  drawRect(MARGIN, y, CONTENT_W, 128, '#132238');
-  drawRect(MARGIN, y + 122, CONTENT_W, 6, '#C89B3C');
+  drawRect(MARGIN, y, CONTENT_W, 128, colors.primary);
+  drawRect(MARGIN, y + 122, CONTENT_W, 6, colors.accent);
   drawText(`${bazaarName} — تقرير المبيعات والعمولات`, PAGE_W - MARGIN - 24, y + 36, {
     size: 28,
     weight: '700',
-    color: '#FFFFFF',
+    color: colors.onPrimary,
     maxWidth: CONTENT_W - 48,
   });
   drawText(
     `الفترة: ${periodLabel}${sellerFilterName ? `  ·  البائع: ${sellerFilterName}` : ''}`,
     PAGE_W - MARGIN - 24,
     y + 74,
-    { size: 18, weight: '700', color: '#E5BD67' }
+    { size: 18, weight: '700', color: colors.accentLight }
   );
   drawText(
     `المسؤول: ${ownerName}  ·  تاريخ الطباعة: ${formatDateTime(new Date().toISOString())}`,
     PAGE_W - MARGIN - 24,
     y + 104,
-    { size: 16, weight: '500', color: '#CBD5E1' }
+    { size: 16, weight: '500', color: colors.onPrimary }
   );
   y += 150;
 
@@ -1220,7 +1223,7 @@ export async function downloadAdminCommissionPdfReport(options: {
     pCtx.textAlign = 'center';
     pCtx.direction = 'rtl';
     pCtx.fillText(
-      `${bazaarName} — ${periodLabel}  |  صفحة ${idx + 1} من ${totalPages}`,
+      `${bazaarName} — ${periodLabel}${sellerFilterName ? `  |  البائع: ${sellerFilterName}` : ''}  |  صفحة ${idx + 1} من ${totalPages}`,
       PAGE_W / 2,
       PAGE_H - 42
     );

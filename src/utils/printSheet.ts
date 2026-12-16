@@ -1,3 +1,5 @@
+import { getActiveThemeColors, getContrastTextColor } from './branding.ts';
+
 export function isMobileOrEmbedded(): boolean {
   if (typeof window === 'undefined') return false;
   const isMobileUa =
@@ -64,6 +66,13 @@ export function showPrintPreviewOverlay(options: {
   const existing = document.getElementById('cb-print-preview-overlay');
   if (existing) existing.remove();
 
+  const theme = getActiveThemeColors();
+  const primary = theme.theme_primary_color;
+  const accent = theme.theme_accent_color;
+  const bg = theme.theme_bg_color;
+  const onPrimary = getContrastTextColor(primary, '#132238');
+  const onAccent = getContrastTextColor(accent, '#132238');
+
   const overlay = document.createElement('div');
   overlay.id = 'cb-print-preview-overlay';
   overlay.dir = 'rtl';
@@ -76,10 +85,10 @@ export function showPrintPreviewOverlay(options: {
 
   const header = document.createElement('div');
   header.style.cssText =
-    'background:#132238;color:#ffffff;padding:12px 16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;';
+    `background:${primary};color:${onPrimary};padding:12px 16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0;`;
 
   const titleEl = document.createElement('div');
-  titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#ffffff;';
+  titleEl.style.cssText = `font-size:14px;font-weight:700;color:${onPrimary};`;
   titleEl.textContent = options.title;
 
   const actions = document.createElement('div');
@@ -90,7 +99,7 @@ export function showPrintPreviewOverlay(options: {
     pdfBtn.type = 'button';
     pdfBtn.textContent = 'حفظ / طباعة PDF';
     pdfBtn.style.cssText =
-      'background:#C89B3C;color:#132238;border:none;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;';
+      `background:${accent};color:${onAccent};border:none;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;`;
     pdfBtn.onclick = () => {
       pdfBtn.disabled = true;
       pdfBtn.textContent = 'جاري التحميل...';
@@ -106,7 +115,7 @@ export function showPrintPreviewOverlay(options: {
   nativePrintBtn.type = 'button';
   nativePrintBtn.textContent = 'طباعة المتصفح';
   nativePrintBtn.style.cssText =
-    'background:#ffffff;color:#132238;border:none;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;';
+    `background:#ffffff;color:${primary};border:1px solid #E5E1D8;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;`;
   nativePrintBtn.onclick = () => {
     runTopLevelPrint(options.htmlBody, options.rawStyles, options.dir ?? 'rtl');
   };
@@ -116,7 +125,7 @@ export function showPrintPreviewOverlay(options: {
   closeBtn.type = 'button';
   closeBtn.textContent = 'إغلاق';
   closeBtn.style.cssText =
-    'background:rgba(255,255,255,0.14);color:#ffffff;border:1px solid rgba(255,255,255,0.28);border-radius:8px;padding:7px 12px;font-size:12px;font-weight:600;cursor:pointer;';
+    `background:rgba(255,255,255,0.14);color:${onPrimary};border:1px solid rgba(255,255,255,0.28);border-radius:8px;padding:7px 12px;font-size:12px;font-weight:600;cursor:pointer;`;
   closeBtn.onclick = () => overlay.remove();
   actions.appendChild(closeBtn);
 
@@ -134,7 +143,7 @@ export function showPrintPreviewOverlay(options: {
   }
 
   const bodyWrap = document.createElement('div');
-  bodyWrap.style.cssText = 'flex:1;overflow:auto;padding:16px;background:#F6F5F0;';
+  bodyWrap.style.cssText = `flex:1;overflow:auto;padding:16px;background:${bg};`;
 
   const docBox = document.createElement('div');
   docBox.className = 'cb-preview-doc';

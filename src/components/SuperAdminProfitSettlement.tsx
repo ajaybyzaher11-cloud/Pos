@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowUpDown, Calculator, Check, FileDown, FolderPlus, Plus, Printer, Receipt, Shield, Trash2, Truck, Users, X } from 'lucide-react';
+import { ArrowUpDown, Calculator, Check, FileDown, FolderPlus, Plus, Printer, Receipt, RefreshCw, Shield, Trash2, Truck, Users, X } from 'lucide-react';
 import { apiFetch, formatMoney } from '../api.ts';
+import { ArabicPeriodSelector } from './ArabicPeriodSelector.tsx';
 import { SmartNumberInput } from './SmartNumberInput.tsx';
 import type { BazaarExpense, PublicUser, ReportPeriodMode, SuperAdminProfitSummary } from '../types.ts';
 import { computeLiveSummary, downloadSuperAdminPdfReport } from '../utils/pdfReport.ts';
@@ -149,8 +150,8 @@ export const SuperAdminProfitSettlement: React.FC<SuperAdminProfitSettlementProp
 
   const isSuperAdmin = user.role === 'SUPER_ADMIN';
 
-  const loadSummary = useCallback(async () => {
-    if (!isSuperAdmin) return;
+  const loadSummary = useCallback(async (): Promise<SuperAdminProfitSummary | null> => {
+    if (!isSuperAdmin) return null;
     setLoading(true);
     try {
       const params = new URLSearchParams();
@@ -184,11 +185,13 @@ export const SuperAdminProfitSettlement: React.FC<SuperAdminProfitSettlementProp
         }
         return next;
       });
+      return res;
     } catch (err) {
       setFeedback({
         type: 'error',
         text: err instanceof Error ? err.message : 'تعذر تحميل ملخص الأرباح',
       });
+      return null;
     } finally {
       setLoading(false);
     }
@@ -275,8 +278,7 @@ export const SuperAdminProfitSettlement: React.FC<SuperAdminProfitSettlementProp
     });
   };
 
-  const handleAddExpensesGroup = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveExpensesGroup = async (shouldPrintAfter: boolean) => {
     setFeedback(null);
     const cleanedItems = expenseDraftItems
       .filter((it) => it.title.trim() || it.amount_egp.trim())
@@ -319,12 +321,31 @@ export const SuperAdminProfitSettlement: React.FC<SuperAdminProfitSettlementProp
         type: 'success',
         text: `تم حفظ ${cleanedItems.length} بند تحت "${savedGroupTitle}" وخصمها من صافي المكسب`,
       });
-      await loadSummary();
+      const freshSummary = await loadSummary();
+      if (shouldPrintAfter && freshSummary) {
+        setPrintingReport(true);
+        try {
+          await printSuperAdminReport({
+            summary: freshSummary,
+            draftRates,
+            ownerName: user.name,
+            sellerFilterName: sellerName,
+            invoiceSortOrder,
+          });
+        } finally {
+          setPrintingReport(false);
+        }
+      }
     } catch (err) {
       setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'تعذر حفظ المصاريف' });
     } finally {
       setSavingExpense(false);
     }
+  };
+
+  const handleAddExpensesGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveExpensesGroup(false);
   };
 
   const handleDeleteExpense = async (id: number) => {
@@ -350,6 +371,7 @@ export const SuperAdminProfitSettlement: React.FC<SuperAdminProfitSettlementProp
         summary,
         draftRates,
         ownerName: user.name,
+        sellerFilterName: sellerName,
         invoiceSortOrder,
       });
     } catch (err) {
@@ -359,11 +381,7 @@ export const SuperAdminProfitSettlement: React.FC<SuperAdminProfitSettlementProp
     }
   };
 
-  const handlePrintDirect = async () => {
-    if (onOpenPrintModal) {
-      onOpenPrintModal(draftRates);
-      return;
-    }
+  const handlePrintNowDirect = async () => {
     if (!summary) return;
     setFeedback(null);
     setPrintingReport(true);
@@ -382,6 +400,14 @@ export const SuperAdminProfitSettlement: React.FC<SuperAdminProfitSettlementProp
     }
   };
 
+  const handlePrintDirect = async () => {
+    if (onOpenPrintModal) {
+      onOpenPrintModal(draftRates);
+      return;
+    }
+    await handlePrintNowDirect();
+  };
+
   // Only show currencies that had actual sales (never force EGP first or show 0 EGP rows!)
   const activeCurrencies =
     live?.currencies.filter(
@@ -389,139 +415,112 @@ export const SuperAdminProfitSettlement: React.FC<SuperAdminProfitSettlementProp
     ) ?? [];
   const foreignCurrencies = activeCurrencies.filter((c) => c.currency_name !== 'جنيه مصري');
 
-  const yearOptions: string[] = [];
-  const curY = Number(currentYearStr);
-  for (let y = curY; y >= curY - 4; y--) {
-    yearOptions.push(String(y));
-  }
-
   return (
     <section className="bg-white border border-[#C89B3C]/60 rounded-xl overflow-hidden">
       {/* Header */}
-      <div className="bg-[#132238] text-white px-5 py-4 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <div className="w-9 h-9 rounded-lg bg-[#C89B3C]/20 border border-[#C89B3C]/40 flex items-center justify-center text-[#E5BD67] shrink-0">
-            <Shield className="w-5 h-5" />
-          </div>
-          <div>
-            <h3 className="text-base font-bold">
-              التقرير المالي وتصريف العملات والمصاريف — خاص بصاحب البازار
-            </h3>
-            <p className="text-xs text-slate-300 mt-0.5">
-              {summary
-                ? `نوع التقرير: ${summary.report_type_label} (${summary.period_value})`
-                : 'جاري تحميل البيانات...'}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-white/10 rounded-lg">
-            {(
-              [
-                { id: 'today', label: 'يومي' },
-                { id: 'range', label: 'فترة مخصصة' },
-                { id: 'month', label: 'شهري' },
-                { id: 'year', label: 'سنوي' },
-                { id: 'total', label: 'الكلي' },
-              ] as const
-            ).map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => {
-                  if (p.id === 'today') {
-                    const liveToday = new Date().toISOString().slice(0, 10);
-                    setExpDate(liveToday);
-                    onSelectToday?.(liveToday);
-                    updatePeriodState({ period: 'today', date: liveToday });
-                  } else {
-                    updatePeriodState({ period: p.id });
-                  }
-                }}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  period === p.id ? 'bg-[#C89B3C] text-[#132238] font-bold' : 'text-slate-200 hover:text-white'
-                }`}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
-
-          {period === 'today' && (
-            <input
-              type="date"
-              value={selectedDay}
-              onChange={(e) => updatePeriodState({ date: e.target.value || todayStr })}
-              className="px-2.5 py-1.5 rounded-lg bg-white/10 border border-white/20 text-xs text-white font-mono-num focus:outline-none"
-            />
-          )}
-          {period === 'range' && (
-            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              <span className="text-slate-300">من</span>
-              <input
-                type="date"
-                value={fromDate}
-                onChange={(e) => updatePeriodState({ fromDate: e.target.value || todayStr })}
-                className="px-2 py-1.5 rounded-lg bg-white/10 border border-white/20 text-xs text-white font-mono-num focus:outline-none"
-              />
-              <span className="text-slate-300">إلى</span>
-              <input
-                type="date"
-                value={toDate}
-                onChange={(e) => updatePeriodState({ toDate: e.target.value || todayStr })}
-                className="px-2 py-1.5 rounded-lg bg-white/10 border border-white/20 text-xs text-white font-mono-num focus:outline-none"
-              />
+      <div className="bg-[#132238] text-white px-5 py-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-lg bg-[#C89B3C]/20 border border-[#C89B3C]/40 flex items-center justify-center text-[#E5BD67] shrink-0">
+              <Shield className="w-5 h-5" />
             </div>
-          )}
-          {period === 'month' && (
-            <input
-              type="month"
-              value={selectedMonth}
-              onChange={(e) => updatePeriodState({ month: e.target.value || currentMonthStr })}
-              className="px-2.5 py-1.5 rounded-lg bg-white/10 border border-white/20 text-xs text-white font-mono-num focus:outline-none"
-            />
-          )}
-          {period === 'year' && (
-            <select
-              value={selectedYear}
-              onChange={(e) => updatePeriodState({ year: e.target.value })}
-              className="px-3 py-1.5 rounded-lg bg-[#1C3150] border border-white/20 text-xs text-white font-mono-num focus:outline-none"
+            <div>
+              <h3 className="text-base font-bold">
+                التقرير المالي وتصريف العملات والمصاريف — خاص بصاحب البازار
+              </h3>
+              <p className="text-xs text-slate-300 mt-0.5">
+                {summary
+                  ? `نوع التقرير: ${summary.report_type_label} (${summary.period_value})${sellerName ? ` · البائع: ${sellerName}` : ''}`
+                  : 'جاري تحميل البيانات...'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenPrintModal && (
+              <button
+                type="button"
+                disabled={printingReport}
+                onClick={handlePrintDirect}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white text-[#132238] hover:bg-slate-100 text-xs font-bold rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Printer className="w-4 h-4 text-[#C89B3C]" />
+                طباعة حسب التاريخ
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={!summary || printingReport}
+              onClick={handlePrintNowDirect}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white/15 border border-white/25 text-white hover:bg-white/20 text-xs font-bold rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              {yearOptions.map((y) => (
-                <option key={y} value={y}>
-                  سنة {y}
-                </option>
-              ))}
-            </select>
-          )}
+              <Printer className="w-4 h-4 text-[#E5BD67]" />
+              {printingReport ? 'جاري التجهيز...' : 'طباعة مباشرة'}
+            </button>
 
-          <button
-            type="button"
-            disabled={(!summary && !onOpenPrintModal) || printingReport}
-            onClick={handlePrintDirect}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white text-[#132238] hover:bg-slate-100 text-xs font-bold rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Printer className="w-4 h-4 text-[#C89B3C]" />
-            {printingReport ? 'جاري التجهيز...' : 'طباعة حسب التاريخ'}
-          </button>
-
-          <button
-            type="button"
-            disabled={!summary || generatingPdf}
-            onClick={handleDownloadPdf}
-            className="inline-flex items-center gap-2 px-4 py-2 bg-[#C89B3C] hover:bg-[#b88d32] text-[#132238] text-xs font-bold rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <FileDown className="w-4 h-4" />
-            {generatingPdf ? 'جاري تجهيز التقرير...' : 'تحميل التقرير المالي (PDF)'}
-          </button>
+            <button
+              type="button"
+              disabled={!summary || generatingPdf}
+              onClick={handleDownloadPdf}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-[#C89B3C] hover:bg-[#b88d32] text-[#132238] text-xs font-bold rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FileDown className="w-4 h-4" />
+              {generatingPdf ? 'جاري تجهيز التقرير...' : 'تحميل التقرير المالي (PDF)'}
+            </button>
+          </div>
         </div>
       </div>
+
+      {mode === 'stocktaking' && (
+        <div className="p-4 bg-[#FAF8F3] border-b border-[#E5E1D8]">
+          <ArabicPeriodSelector
+            compact
+            showShortcuts={false}
+            value={{
+              period,
+              selectedDay,
+              fromDate,
+              toDate,
+              selectedMonth,
+              selectedYear,
+            }}
+            onChange={(next) => {
+              if (next.period === 'today' && period !== 'today') {
+                onSelectToday?.(next.selectedDay);
+              }
+              updatePeriodState({
+                period: next.period,
+                date: next.selectedDay,
+                fromDate: next.fromDate,
+                toDate: next.toDate,
+                month: next.selectedMonth,
+                year: next.selectedYear,
+              });
+            }}
+          />
+        </div>
+      )}
 
       {loading && !summary ? (
         <div className="p-6 text-center text-sm text-slate-500">جاري حساب بيانات التقرير والأرباح...</div>
       ) : !summary || !live ? (
-        <div className="p-6 text-center text-sm text-slate-500">تعذر تحميل ملخص الأرباح.</div>
+        <div className="p-6 text-center space-y-3">
+          {feedback && (
+            <div className="max-w-md mx-auto px-4 py-2.5 rounded-lg text-xs font-medium bg-red-50 border border-red-200 text-red-700">
+              {feedback.text}
+            </div>
+          )}
+          <div className="text-sm text-slate-500">تعذر تحميل ملخص الأرباح لهذه الفترة.</div>
+          <button
+            type="button"
+            onClick={() => void loadSummary()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#132238] text-white text-xs font-bold rounded-lg cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            إعادة المحاولة
+          </button>
+        </div>
       ) : (
         <div className="p-5 space-y-6">
           {feedback && (
@@ -1252,14 +1251,28 @@ export const SuperAdminProfitSettlement: React.FC<SuperAdminProfitSettlementProp
                     إضافة بند آخر تحت نفس المسمى
                   </button>
 
-                  <button
-                    type="submit"
-                    disabled={savingExpense}
-                    className="inline-flex items-center gap-1.5 px-5 py-2.5 bg-[#132238] hover:bg-[#1C3150] text-white text-xs font-bold rounded-lg disabled:opacity-50 cursor-pointer"
-                  >
-                    <FolderPlus className="w-4 h-4" />
-                    {savingExpense ? 'جاري الحفظ...' : `حفظ البنود (${expenseDraftItems.length})`}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="submit"
+                      disabled={savingExpense || printingReport}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-white border border-[#132238] text-[#132238] hover:bg-slate-50 text-xs font-bold rounded-lg disabled:opacity-50 cursor-pointer"
+                    >
+                      <FolderPlus className="w-4 h-4" />
+                      {savingExpense ? 'جاري الحفظ...' : `حفظ البنود (${expenseDraftItems.length})`}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={savingExpense || printingReport}
+                      onClick={() => void saveExpensesGroup(true)}
+                      className="inline-flex items-center gap-1.5 px-5 py-2.5 bg-[#132238] hover:bg-[#1C3150] text-white text-xs font-bold rounded-lg disabled:opacity-50 cursor-pointer"
+                    >
+                      <Printer className="w-4 h-4 text-[#E5BD67]" />
+                      {savingExpense
+                        ? 'جاري الحفظ والطباعة...'
+                        : `حفظ وطباعة التقرير (${expenseDraftItems.length})`}
+                    </button>
+                  </div>
                 </div>
               </form>
 
@@ -1332,6 +1345,38 @@ export const SuperAdminProfitSettlement: React.FC<SuperAdminProfitSettlementProp
                   ))}
                 </div>
               )}
+            </div>
+          </div>
+
+          {/* Bottom Quick Print & PDF Actions Bar */}
+          <div className="bg-[#FAF8F3] border border-[#E5E1D8] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-bold text-[#132238]">
+                إجراءات الطباعة السريعة أسفل التقرير ({summary.report_type_label} — {summary.period_value})
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                اطبع التقرير المالي أو احفظه بصيغة PDF مباشرة بعد مراجعة المصاريف والأرباح دون الحاجة للصعود لأعلى الصفحة.
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={printingReport}
+                onClick={handlePrintNowDirect}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-[#132238] hover:bg-[#1C3150] text-white text-xs font-bold rounded-lg disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                <Printer className="w-4 h-4 text-[#E5BD67]" />
+                {printingReport ? 'جاري التجهيز...' : 'طباعة الفاتورة / التقرير'}
+              </button>
+              <button
+                type="button"
+                disabled={generatingPdf}
+                onClick={handleDownloadPdf}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-[#C89B3C] hover:bg-[#b88d32] text-[#132238] text-xs font-bold rounded-lg disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                <FileDown className="w-4 h-4" />
+                {generatingPdf ? 'جاري التجهيز...' : 'تحميل ملف PDF'}
+              </button>
             </div>
           </div>
         </div>

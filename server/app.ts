@@ -229,6 +229,21 @@ async function removeAvatarFile(avatarUrl: string | null | undefined): Promise<v
 }
 
 const DEFAULT_SYSTEM_NAME = 'بازار كليوباترا';
+const DEFAULT_THEME_COLORS = {
+  theme_primary_color: '#132238',
+  theme_accent_color: '#C89B3C',
+  theme_bg_color: '#F6F5F0',
+  invoice_primary_color: '#132238',
+  invoice_accent_color: '#C89B3C',
+} as const;
+
+function normalizeHexColorInput(raw: unknown, fallback: string): string | null {
+  if (raw === undefined || raw === null) return fallback;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return fallback;
+  if (!/^#[0-9a-fA-F]{6}$/.test(trimmed)) return null;
+  return trimmed.toUpperCase();
+}
 
 async function getAppSetting(key: string): Promise<string | null> {
   const row = await dbGet<{ value?: string }>('SELECT value FROM app_settings WHERE key = ?', [key]);
@@ -256,6 +271,20 @@ async function getSystemSettings(): Promise<SystemSettings> {
   const rawGroupAvatar = await getAppSetting('group_avatar_url');
   const rawTeamAvatar = await getAppSetting('team_avatar_url');
 
+  const themePrimary =
+    normalizeHexColorInput(await getAppSetting('theme_primary_color'), DEFAULT_THEME_COLORS.theme_primary_color) ??
+    DEFAULT_THEME_COLORS.theme_primary_color;
+  const themeAccent =
+    normalizeHexColorInput(await getAppSetting('theme_accent_color'), DEFAULT_THEME_COLORS.theme_accent_color) ??
+    DEFAULT_THEME_COLORS.theme_accent_color;
+  const themeBg =
+    normalizeHexColorInput(await getAppSetting('theme_bg_color'), DEFAULT_THEME_COLORS.theme_bg_color) ??
+    DEFAULT_THEME_COLORS.theme_bg_color;
+  const invoicePrimary =
+    normalizeHexColorInput(await getAppSetting('invoice_primary_color'), themePrimary) ?? themePrimary;
+  const invoiceAccent =
+    normalizeHexColorInput(await getAppSetting('invoice_accent_color'), themeAccent) ?? themeAccent;
+
   const systemLogo = rawSystemLogo && rawSystemLogo.length > 0 ? rawSystemLogo : null;
   const systemLogoBadge =
     systemLogo && rawSystemLogoBadge && rawSystemLogoBadge.length > 0 ? rawSystemLogoBadge : null;
@@ -270,6 +299,11 @@ async function getSystemSettings(): Promise<SystemSettings> {
     system_logo_badge_url: systemLogoBadge,
     group_avatar_url: groupAvatar,
     team_avatar_url: teamAvatar,
+    theme_primary_color: themePrimary,
+    theme_accent_color: themeAccent,
+    theme_bg_color: themeBg,
+    invoice_primary_color: invoicePrimary,
+    invoice_accent_color: invoiceAccent,
   };
 }
 
@@ -2718,12 +2752,43 @@ export function createExpressApp(): express.Express {
     requireAuth,
     requireAdmin,
     asyncHandler(async (req: AuthedRequest, res: Response) => {
-      const nextName = String(req.body?.system_name ?? '').trim();
-      if (nextName.length < 2 || nextName.length > 80) {
-        res.status(400).json({ error: 'يرجى إدخال اسم النظام بين حرفين و80 حرفاً' });
-        return;
+      const hasName = req.body?.system_name !== undefined;
+      if (hasName) {
+        const nextName = String(req.body?.system_name ?? '').trim();
+        if (nextName.length < 2 || nextName.length > 80) {
+          res.status(400).json({ error: 'يرجى إدخال اسم النظام بين حرفين و80 حرفاً' });
+          return;
+        }
+        await setAppSetting('system_name', nextName);
       }
-      await setAppSetting('system_name', nextName);
+
+      if (req.body?.reset_theme === true) {
+        await setAppSetting('theme_primary_color', null);
+        await setAppSetting('theme_accent_color', null);
+        await setAppSetting('theme_bg_color', null);
+        await setAppSetting('invoice_primary_color', null);
+        await setAppSetting('invoice_accent_color', null);
+      } else {
+        const colorKeys = [
+          'theme_primary_color',
+          'theme_accent_color',
+          'theme_bg_color',
+          'invoice_primary_color',
+          'invoice_accent_color',
+        ] as const;
+
+        for (const k of colorKeys) {
+          if (req.body?.[k] !== undefined) {
+            const normalized = normalizeHexColorInput(req.body[k], DEFAULT_THEME_COLORS[k]);
+            if (!normalized) {
+              res.status(400).json({ error: 'يرجى اختيار كود لون صحيح بصيغة #RRGGBB' });
+              return;
+            }
+            await setAppSetting(k, normalized);
+          }
+        }
+      }
+
       broadcastSync(['system_settings', 'chat_settings', 'chat']);
       res.json(await getSystemSettings());
     })
@@ -2735,6 +2800,7 @@ export function createExpressApp(): express.Express {
       system_logo_url: null,
       group_avatar_url: null,
       team_avatar_url: null,
+      ...DEFAULT_THEME_COLORS,
     };
     let logo192Url: string | null = null;
     let logoMaskableUrl: string | null = null;
@@ -2849,8 +2915,8 @@ export function createExpressApp(): express.Express {
           name: resolvedName,
           short_name: resolvedName,
           description: `تطبيق إدارة المبيعات والمخزون والتنبيهات الفورية لـ ${resolvedName}.`,
-          theme_color: '#132238',
-          background_color: '#F6F5F0',
+          theme_color: sys.theme_primary_color || DEFAULT_THEME_COLORS.theme_primary_color,
+          background_color: sys.theme_bg_color || DEFAULT_THEME_COLORS.theme_bg_color,
           display: 'standalone',
           orientation: 'any',
           dir: 'rtl',
@@ -3147,7 +3213,7 @@ export function createExpressApp(): express.Express {
         }
 
         await tx.run(
-          "DELETE FROM app_settings WHERE key IN ('system_name', 'system_logo_url', 'system_logo_192_url', 'system_logo_maskable_url', 'system_logo_badge_url', 'group_avatar_url', 'team_avatar_url')"
+          "DELETE FROM app_settings WHERE key IN ('system_name', 'system_logo_url', 'system_logo_192_url', 'system_logo_maskable_url', 'system_logo_badge_url', 'group_avatar_url', 'team_avatar_url', 'theme_primary_color', 'theme_accent_color', 'theme_bg_color', 'invoice_primary_color', 'invoice_accent_color')"
         );
         await tx.run('INSERT INTO categories (name, created_at) VALUES (?, ?) ON CONFLICT(name) DO NOTHING', ['عام', now]);
       });

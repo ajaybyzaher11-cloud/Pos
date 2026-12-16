@@ -6,7 +6,7 @@ import {
   downloadSuperAdminPdfReport,
 } from './pdfReport.ts';
 import { executeSmartPrint } from './printSheet.ts';
-import { getActiveBazaarName } from './branding.ts';
+import { getActiveBazaarName, getActiveInvoiceColors } from './branding.ts';
 
 function escapeHtml(raw: string): string {
   return raw
@@ -17,122 +17,129 @@ function escapeHtml(raw: string): string {
     .replaceAll("'", '&#39;');
 }
 
-const PRINT_STYLES = `
-  <style>
-    @page { size: A4 portrait; margin: 12mm; }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      padding: 0;
-      font-family: 'Cairo', 'IBM Plex Sans Arabic', Tahoma, Arial, sans-serif;
-      direction: rtl;
-      color: #132238;
-      background: #ffffff;
-      font-size: 12px;
-      line-height: 1.5;
-      -webkit-print-color-adjust: exact;
-      print-color-adjust: exact;
-    }
-    .header {
-      background: #132238;
-      color: #ffffff;
-      padding: 16px 20px;
-      border-bottom: 4px solid #C89B3C;
-      border-radius: 8px;
-      margin-bottom: 14px;
-    }
-    .header h1 {
-      margin: 0 0 4px;
-      font-size: 20px;
-      font-weight: 800;
-    }
-    .header .period {
-      color: #E5BD67;
-      font-size: 14px;
-      font-weight: 700;
-      margin-bottom: 4px;
-    }
-    .header .meta {
-      color: #CBD5E1;
-      font-size: 11px;
-    }
-    .kpi-grid {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 8px;
-      margin-bottom: 14px;
-    }
-    .kpi-card {
-      background: #FAF8F3;
-      border: 1px solid #E5E1D8;
-      border-radius: 6px;
-      padding: 8px 10px;
-    }
-    .kpi-card .label {
-      font-size: 10px;
-      color: #64748B;
-      font-weight: 600;
-    }
-    .kpi-card .val {
-      font-size: 15px;
-      font-weight: 800;
-      color: #132238;
-      margin-top: 2px;
-    }
-    .section-title {
-      background: #132238;
-      color: #ffffff;
-      padding: 7px 12px;
-      font-size: 13px;
-      font-weight: 700;
-      border-radius: 5px;
-      margin: 14px 0 6px;
-      page-break-after: avoid;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      margin-bottom: 10px;
-      font-size: 11px;
-    }
-    th, td {
-      border: 1px solid #E5E1D8;
-      padding: 6px 8px;
-      text-align: right;
-      vertical-align: middle;
-    }
-    th {
-      background: #F1EFE9;
-      font-weight: 700;
-      color: #132238;
-    }
-    tr { break-inside: avoid; }
-    .num { font-variant-numeric: tabular-nums; font-weight: 700; }
-    .green { color: #047857; }
-    .red { color: #B91C1C; }
-    .amber { color: #B45309; }
-    .bg-soft { background: #FAF8F3; }
-    .bg-red { background: #FEF2F2; }
-    .bg-green { background: #ECFDF5; }
-    .empty {
-      padding: 12px;
-      text-align: center;
-      background: #FAF8F3;
-      border: 1px solid #E5E1D8;
-      border-radius: 6px;
-      color: #64748B;
-      font-size: 11px;
-    }
-    .footer-note {
-      margin-top: 16px;
-      padding-top: 8px;
-      border-top: 1px dashed #CBD5E1;
-      text-align: center;
-      font-size: 10px;
-      color: #64748B;
-    }
-  </style>
-`;
+function getReportPrintStyles(): string {
+  const colors = getActiveInvoiceColors();
+  return `
+    <style>
+      @page { size: A4 portrait; margin: 12mm; }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 0;
+        font-family: 'Cairo', 'IBM Plex Sans Arabic', Tahoma, Arial, sans-serif;
+        direction: rtl;
+        color: #132238;
+        background: #ffffff;
+        font-size: 12px;
+        line-height: 1.5;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      .header {
+        background: ${colors.primary};
+        color: ${colors.onPrimary};
+        padding: 16px 20px;
+        border-bottom: 4px solid ${colors.accent};
+        border-radius: 8px;
+        margin-bottom: 14px;
+      }
+      .header h1 {
+        margin: 0 0 4px;
+        font-size: 20px;
+        font-weight: 800;
+        color: ${colors.onPrimary};
+      }
+      .header .period {
+        color: ${colors.accentLight};
+        font-size: 14px;
+        font-weight: 700;
+        margin-bottom: 4px;
+      }
+      .header .meta {
+        color: ${colors.onPrimary};
+        opacity: 0.85;
+        font-size: 11px;
+      }
+      .kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 8px;
+        margin-bottom: 14px;
+      }
+      .kpi-card {
+        background: ${colors.softBg};
+        border: 1px solid #E5E1D8;
+        border-radius: 6px;
+        padding: 8px 10px;
+      }
+      .kpi-card .label {
+        font-size: 10px;
+        color: #64748B;
+        font-weight: 600;
+      }
+      .kpi-card .val {
+        font-size: 15px;
+        font-weight: 800;
+        color: ${colors.primary};
+        margin-top: 2px;
+      }
+      .section-title {
+        background: ${colors.primary};
+        color: ${colors.onPrimary};
+        padding: 7px 12px;
+        font-size: 13px;
+        font-weight: 700;
+        border-right: 4px solid ${colors.accent};
+        border-radius: 5px;
+        margin: 14px 0 6px;
+        page-break-after: avoid;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-bottom: 10px;
+        font-size: 11px;
+      }
+      th, td {
+        border: 1px solid #E5E1D8;
+        padding: 6px 8px;
+        text-align: right;
+        vertical-align: middle;
+      }
+      th {
+        background: ${colors.softBg};
+        font-weight: 700;
+        color: ${colors.primary};
+      }
+      tr { break-inside: avoid; }
+      .num { font-variant-numeric: tabular-nums; font-weight: 700; }
+      .green { color: #047857; }
+      .red { color: #B91C1C; }
+      .amber { color: #B45309; }
+      .bg-soft { background: ${colors.softBg}; }
+      .bg-red { background: #FEF2F2; }
+      .bg-green { background: #ECFDF5; }
+      .group-row td { background: ${colors.softBg}; border-color: ${colors.accent}; font-weight: 700; }
+      .empty {
+        padding: 12px;
+        text-align: center;
+        background: ${colors.softBg};
+        border: 1px solid #E5E1D8;
+        border-radius: 6px;
+        color: #64748B;
+        font-size: 11px;
+      }
+      .footer-note {
+        margin-top: 16px;
+        padding-top: 8px;
+        border-top: 1px dashed #CBD5E1;
+        text-align: center;
+        font-size: 10px;
+        color: #64748B;
+      }
+    </style>
+  `;
+}
 
 export async function printSuperAdminReport(options: {
   summary: SuperAdminProfitSummary;
@@ -296,10 +303,47 @@ export async function printSuperAdminReport(options: {
           </tbody>
         </table>`;
 
+  const invoiceCommissionsHtml =
+    sortedInvoiceCommissions.length === 0
+      ? ''
+      : `<div class="section-title">عمولات البائعين حسب كل فاتورة (${sortedInvoiceCommissions.length} فاتورة)</div>
+        <table>
+          <thead>
+            <tr>
+              <th>رقم الفاتورة</th>
+              <th>البائع</th>
+              <th>نسبة العمولة</th>
+              <th>العملة</th>
+              <th>صافي الفاتورة</th>
+              <th>العمولة بالعملة</th>
+              <th>العمولة بالجنيه (ج.م)</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${sortedInvoiceCommissions
+              .map(
+                (ic) => `<tr>
+                  <td class="num">#${ic.invoice_number}</td>
+                  <td><strong>${escapeHtml(ic.seller_name)}</strong></td>
+                  <td class="num">${ic.commission_rate}%</td>
+                  <td>${escapeHtml(ic.currency_name)}</td>
+                  <td class="num">${escapeHtml(formatMoney(ic.net_sales, ic.currency_symbol))}</td>
+                  <td class="num">${escapeHtml(formatMoney(ic.commission_amount, ic.currency_symbol))}</td>
+                  <td class="num ${ic.commission_egp !== null ? 'green' : 'amber'}">${
+                    ic.commission_egp !== null
+                      ? escapeHtml(formatMoney(ic.commission_egp, 'ج.م'))
+                      : 'بانتظار الصرف'
+                  }</td>
+                </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>`;
+
   const expensesHtml =
     (summary.expenses ?? []).length === 0
       ? ''
-      : `<div class="section-title">رابعاً: مصاريف وفواتير المحل التشغيلية</div>
+      : `<div class="section-title">رابعاً: مصاريف وفواتير المحل التشغيلية (${(summary.expenses ?? []).length} بند)</div>
         <table>
           <thead>
             <tr>
@@ -313,19 +357,91 @@ export async function printSuperAdminReport(options: {
           </thead>
           <tbody>
             ${Array.from(groupedExpenses.entries())
-              .map(([groupTitle, items]) =>
-                items
-                  .map(
-                    (ex) => `<tr>
-                      <td>${escapeHtml(groupTitle)}</td>
-                      <td><strong>${escapeHtml(ex.title)}</strong></td>
-                      <td>${escapeHtml(ex.category)}</td>
-                      <td class="num">${escapeHtml(ex.expense_date)}</td>
-                      <td class="num red">${escapeHtml(formatMoney(ex.amount_egp, 'ج.م'))}</td>
-                      <td>${escapeHtml(ex.notes || '—')}</td>
-                    </tr>`
-                  )
-                  .join('')
+              .map(([groupTitle, items]) => {
+                const groupSum = items.reduce((s, x) => s + Number(x.amount_egp || 0), 0);
+                return (
+                  `<tr class="group-row">
+                    <td colspan="4">المجموعة: ${escapeHtml(groupTitle)} (${items.length} بند)</td>
+                    <td class="num red">${escapeHtml(formatMoney(groupSum, 'ج.م'))}</td>
+                    <td>—</td>
+                  </tr>` +
+                  items
+                    .map(
+                      (ex) => `<tr>
+                        <td>${escapeHtml(groupTitle)}</td>
+                        <td><strong>${escapeHtml(ex.title)}</strong></td>
+                        <td>${escapeHtml(ex.category)}</td>
+                        <td class="num">${escapeHtml(ex.expense_date)}</td>
+                        <td class="num red">${escapeHtml(formatMoney(ex.amount_egp, 'ج.م'))}</td>
+                        <td>${escapeHtml(ex.notes || '—')}</td>
+                      </tr>`
+                    )
+                    .join('')
+                );
+              })
+              .join('')}
+          </tbody>
+        </table>`;
+
+  const soldProductsHtml =
+    (summary.sold_products ?? []).length === 0
+      ? ''
+      : `<div class="section-title">خامساً: تفاصيل الأصناف المباعة في الفترة (${summary.sold_products.length} صنف)</div>
+        <table>
+          <thead>
+            <tr>
+              <th>اسم الصنف</th>
+              <th>العملة</th>
+              <th>المباع</th>
+              <th>المرتجع</th>
+              <th>صافي البيع</th>
+              <th>تكلفة الجملة (ج.م)</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${summary.sold_products
+              .map(
+                (sp) => `<tr>
+                  <td><strong>${escapeHtml(sp.product_name)}</strong></td>
+                  <td>${escapeHtml(sp.currency_name)}</td>
+                  <td class="num">${sp.pieces_sold}</td>
+                  <td class="num amber">${sp.pieces_returned}</td>
+                  <td class="num">${escapeHtml(formatMoney(sp.net_sales, sp.currency_symbol))}</td>
+                  <td class="num">${escapeHtml(formatMoney(sp.wholesale_cost_egp, 'ج.م'))}</td>
+                </tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>`;
+
+  const damageLogsHtml =
+    (summary.damage_logs ?? []).length === 0
+      ? ''
+      : `<div class="section-title">سادساً: سجل القطع الهالكة والتالفة (${summary.damage_logs.length} سجل · ${escapeHtml(
+          formatMoney(live.totals.total_damage_cost_egp, 'ج.م')
+        )})</div>
+        <table>
+          <thead>
+            <tr>
+              <th>الصنف</th>
+              <th>الكمية</th>
+              <th>تكلفة الجملة (ج.م)</th>
+              <th>المُسجّل</th>
+              <th>السبب</th>
+              <th>التاريخ</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${summary.damage_logs
+              .map(
+                (d) => `<tr>
+                  <td><strong>${escapeHtml(d.product_name_snapshot)}</strong></td>
+                  <td class="num red">${d.quantity}</td>
+                  <td class="num red">${escapeHtml(formatMoney(d.total_wholesale_cost, 'ج.م'))}</td>
+                  <td>${escapeHtml(d.reporter_name)}</td>
+                  <td>${escapeHtml(d.reason)}</td>
+                  <td class="num">${escapeHtml(d.created_at.slice(0, 10))}</td>
+                </tr>`
               )
               .join('')}
           </tbody>
@@ -341,7 +457,7 @@ export async function printSuperAdminReport(options: {
     (supplierTotals?.total_paid_egp ?? 0);
 
   const supplierPurchasesHtml =
-    !supplierTotals || supplierOrders.length === 0
+    sellerFilterName || !supplierTotals || supplierOrders.length === 0
       ? ''
       : `<div class="section-title">مشتريات البضائع والتوريدات من الموردين (${supplierTotals.orders_count} توريد · المسدد: ${escapeHtml(
           formatMoney(supplierTotals.total_paid_egp, 'ج.م')
@@ -429,7 +545,7 @@ export async function printSuperAdminReport(options: {
   const safeBazaar = `<bdi>${escapeHtml(bazaarName)}</bdi>`;
   const htmlBody = `
     <div class="header">
-      <h1>${safeBazaar} — التقرير المالي</h1>
+      <h1>${safeBazaar} — كشف التقرير المالي الشامل</h1>
       <div class="period">نوع التقرير: ${escapeHtml(summary.report_type_label)} (${escapeHtml(summary.period_value)})${
         sellerFilterName ? ` · البائع: ${escapeHtml(sellerFilterName)}` : ''
       }</div>
@@ -462,29 +578,32 @@ export async function printSuperAdminReport(options: {
     ${waterfallHtml}
 
     ${sellerPayoutsHtml}
+    ${invoiceCommissionsHtml}
     ${expensesHtml}
+    ${soldProductsHtml}
+    ${damageLogsHtml}
     ${supplierPurchasesHtml}
 
-    ${
-      sortedInvoiceCommissions.length > 0
-        ? `<div class="section-title">سجل الفواتير التفصيلي (${sortedInvoiceCommissions.length} فاتورة)</div>${invoicesHtml}`
-        : `<div class="section-title">سجل الفواتير التفصيلي</div>${invoicesHtml}`
-    }
+    <div class="section-title">سجل الفواتير التفصيلي (${sortedInvoices.length} فاتورة)</div>
+    ${invoicesHtml}
 
     <div class="footer-note">
-      ${safeBazaar} — ${escapeHtml(summary.report_type_label)} (${escapeHtml(summary.period_value)})
+      ${safeBazaar} — ${escapeHtml(summary.report_type_label)} (${escapeHtml(summary.period_value)})${
+        sellerFilterName ? ` · البائع: ${escapeHtml(sellerFilterName)}` : ''
+      }
     </div>
   `;
 
   await executeSmartPrint({
-    title: `تقرير ${bazaarName} — ${summary.period_value}`,
+    title: `تقرير ${bazaarName} — ${summary.period_value}${sellerFilterName ? ` (${sellerFilterName})` : ''}`,
     htmlBody,
-    rawStyles: PRINT_STYLES,
+    rawStyles: getReportPrintStyles(),
     onDownloadPdf: () =>
       downloadSuperAdminPdfReport({
         summary,
         draftRates,
         ownerName,
+        sellerFilterName,
         invoiceSortOrder,
       }),
   });
@@ -731,9 +850,9 @@ export async function printAdminCommissionReport(options: {
   `;
 
   await executeSmartPrint({
-    title: `تقرير مبيعات ${bazaarName} — ${periodLabel}`,
+    title: `تقرير مبيعات ${bazaarName} — ${periodLabel}${sellerFilterName ? ` (${sellerFilterName})` : ''}`,
     htmlBody,
-    rawStyles: PRINT_STYLES,
+    rawStyles: getReportPrintStyles(),
     onDownloadPdf: () =>
       downloadAdminCommissionPdfReport({
         report,

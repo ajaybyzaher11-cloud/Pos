@@ -2,9 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpDown,
-  Calendar,
-  ChevronLeft,
-  ChevronRight,
   FileDown,
   Percent,
   Printer,
@@ -12,37 +9,18 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { apiFetch, formatMoney, formatTimeOnly } from '../api.ts';
+import { ArabicPeriodSelector } from './ArabicPeriodSelector.tsx';
 import { ReportPrintModal, type ReportFilterState } from './ReportPrintModal.tsx';
 import { SuperAdminProfitSettlement } from './SuperAdminProfitSettlement.tsx';
 import { getUserRoleDisplay, type DailyCommissionReport, type PublicUser, type ReportPeriodMode } from '../types.ts';
 import { downloadAdminCommissionPdfReport } from '../utils/pdfReport.ts';
+import { printAdminCommissionReport } from '../utils/reportPrint.ts';
 import { printSupplierOrderInvoice } from '../utils/supplierPrint.ts';
 
 interface ReportsViewProps {
   user: PublicUser;
   users: PublicUser[];
   syncSignal: number;
-}
-
-function getIsoDateOffset(baseIso: string, deltaDays: number): string {
-  const [y, m, d] = baseIso.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
-  dt.setUTCDate(dt.getUTCDate() + deltaDays);
-  return dt.toISOString().slice(0, 10);
-}
-
-function getPreviousMonthSameDay(baseIso: string): string {
-  const [y, m, d] = baseIso.split('-').map(Number);
-  const probe = new Date(Date.UTC(y, (m || 1) - 2, 1));
-  const lastDay = new Date(Date.UTC(probe.getUTCFullYear(), probe.getUTCMonth() + 1, 0)).getUTCDate();
-  const clamped = Math.min(d || 1, lastDay);
-  return new Date(Date.UTC(probe.getUTCFullYear(), probe.getUTCMonth(), clamped)).toISOString().slice(0, 10);
-}
-
-function getLastMonthStr(todayIso: string): string {
-  const [y, m] = todayIso.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, (m || 1) - 2, 1));
-  return dt.toISOString().slice(0, 7);
 }
 
 export const ReportsView: React.FC<ReportsViewProps> = ({ user, users, syncSignal }) => {
@@ -136,12 +114,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ user, users, syncSigna
     return list;
   }, [report, invoiceSortOrder]);
 
-  const yearOptions: string[] = [];
-  const curY = Number(currentYearStr);
-  for (let y = curY; y >= curY - 4; y--) {
-    yearOptions.push(String(y));
-  }
-
   const periodDisplayLabel =
     report?.period_label ||
     (period === 'today'
@@ -154,15 +126,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ user, users, syncSigna
             ? `سنة ${selectedYear}`
             : 'كامل الفترات');
 
-  const currentFilterState: ReportFilterState = {
-    period,
-    selectedDay: date,
-    fromDate,
-    toDate,
-    selectedMonth,
-    selectedYear,
-    sellerFilter,
-  };
+  const currentFilterState: ReportFilterState = useMemo(
+    () => ({
+      period,
+      selectedDay: date,
+      fromDate,
+      toDate,
+      selectedMonth,
+      selectedYear,
+      sellerFilter,
+    }),
+    [period, date, fromDate, toDate, selectedMonth, selectedYear, sellerFilter]
+  );
 
   const applyFilterState = (next: ReportFilterState) => {
     setPeriod(next.period);
@@ -172,6 +147,21 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ user, users, syncSigna
     setSelectedMonth(next.selectedMonth);
     setSelectedYear(next.selectedYear);
     setSellerFilter(next.sellerFilter);
+  };
+
+  const handlePrintAdminDirect = async () => {
+    if (!report) return;
+    setError(null);
+    try {
+      await printAdminCommissionReport({
+        report,
+        ownerName: user.name,
+        sellerFilterName: selectedSellerName,
+        invoiceSortOrder,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر تشغيل الطباعة');
+    }
   };
 
   const handleDownloadAdminPdf = async () => {
@@ -218,217 +208,79 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ user, users, syncSigna
             </button>
 
             {user.role !== 'SUPER_ADMIN' && (
-              <button
-                type="button"
-                disabled={!report || exportingPdf}
-                onClick={handleDownloadAdminPdf}
-                className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#C89B3C] hover:bg-[#b88d32] text-[#132238] text-xs font-bold rounded-lg transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <FileDown className="w-4 h-4" />
-                {exportingPdf ? 'جاري التصدير...' : 'تحميل PDF'}
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={!report}
+                  onClick={handlePrintAdminDirect}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-white border border-[#132238] text-[#132238] hover:bg-slate-50 text-xs font-bold rounded-lg transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Printer className="w-4 h-4 text-[#C89B3C]" />
+                  طباعة فورية
+                </button>
+                <button
+                  type="button"
+                  disabled={!report || exportingPdf}
+                  onClick={handleDownloadAdminPdf}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#C89B3C] hover:bg-[#b88d32] text-[#132238] text-xs font-bold rounded-lg transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <FileDown className="w-4 h-4" />
+                  {exportingPdf ? 'جاري التصدير...' : 'تحميل PDF'}
+                </button>
+              </>
             )}
           </div>
         </div>
 
-        {/* Period Switcher + Date Inputs + Seller Filter */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#F0EDE6]">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex flex-wrap items-center gap-1 p-1 bg-[#FAF8F3] border border-[#E5E1D8] rounded-lg">
-              {(
-                [
-                  { id: 'today', label: 'يوم محدد' },
-                  { id: 'range', label: 'من - إلى' },
-                  { id: 'month', label: 'شهر محدد' },
-                  { id: 'year', label: 'سنة' },
-                  { id: 'total', label: 'الكلي' },
-                ] as const
-              ).map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => {
-                    if (p.id === 'today') {
-                      const liveToday = new Date().toISOString().slice(0, 10);
-                      setDate(liveToday);
-                    }
-                    setPeriod(p.id);
-                  }}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    period === p.id
-                      ? 'bg-[#132238] text-white font-bold'
-                      : 'text-slate-600 hover:text-[#132238]'
-                  }`}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
+        {/* Cascading Arabic Period Selector + Seller Filter */}
+        <div className="space-y-3 pt-2 border-t border-[#F0EDE6]">
+          <ArabicPeriodSelector
+            value={{
+              period,
+              selectedDay: date,
+              fromDate,
+              toDate,
+              selectedMonth,
+              selectedYear,
+            }}
+            onChange={(next) => {
+              setPeriod(next.period);
+              setDate(next.selectedDay);
+              setFromDate(next.fromDate);
+              setToDate(next.toDate);
+              setSelectedMonth(next.selectedMonth);
+              setSelectedYear(next.selectedYear);
+            }}
+          />
 
-            {period === 'today' && (
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setDate((prev) => getIsoDateOffset(prev, -1))}
-                  className="p-1.5 bg-white border border-[#E5E1D8] hover:border-[#132238] rounded-lg text-[#132238] cursor-pointer"
-                  title="اليوم السابق"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-                <div className="flex items-center gap-2 bg-white border border-[#E5E1D8] rounded-lg px-2.5 py-1.5">
-                  <Calendar className="w-4 h-4 text-slate-500" />
-                  <input
-                    type="date"
-                    value={date}
-                    onChange={(e) => setDate(e.target.value || todayStr)}
-                    className="text-xs font-mono-num focus:outline-none text-[#132238]"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setDate((prev) => getIsoDateOffset(prev, 1))}
-                  className="p-1.5 bg-white border border-[#E5E1D8] hover:border-[#132238] rounded-lg text-[#132238] cursor-pointer"
-                  title="اليوم التالي"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-              </div>
-            )}
-
-            {period === 'range' && (
-              <div className="flex flex-wrap items-center gap-2 bg-[#FAF8F3] border border-[#E5E1D8] rounded-lg px-2.5 py-1">
-                <span className="text-xs text-slate-600 font-semibold">من</span>
-                <input
-                  type="date"
-                  value={fromDate}
-                  onChange={(e) => setFromDate(e.target.value || todayStr)}
-                  className="text-xs font-mono-num bg-white border border-[#D8D3C8] rounded px-2 py-1 text-[#132238] focus:outline-none"
-                />
-                <span className="text-xs text-slate-600 font-semibold">إلى</span>
-                <input
-                  type="date"
-                  value={toDate}
-                  onChange={(e) => setToDate(e.target.value || todayStr)}
-                  className="text-xs font-mono-num bg-white border border-[#D8D3C8] rounded px-2 py-1 text-[#132238] focus:outline-none"
-                />
-              </div>
-            )}
-
-            {period === 'month' && (
-              <input
-                type="month"
-                value={selectedMonth}
-                onChange={(e) => setSelectedMonth(e.target.value || currentMonthStr)}
-                className="bg-white border border-[#E5E1D8] rounded-lg px-3 py-1.5 text-xs font-mono-num text-[#132238] focus:outline-none"
-              />
-            )}
-
-            {period === 'year' && (
-              <select
-                value={selectedYear}
-                onChange={(e) => setSelectedYear(e.target.value)}
-                className="bg-white border border-[#E5E1D8] rounded-lg px-3 py-1.5 text-xs font-mono-num text-[#132238] focus:outline-none"
-              >
-                {yearOptions.map((y) => (
-                  <option key={y} value={y}>
-                    سنة {y}
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#FAF8F3] border border-[#E5E1D8] rounded-xl p-3">
+            <label className="text-xs font-bold text-[#132238]">تصفية التقرير حسب البائع:</label>
+            <select
+              value={sellerFilter}
+              onChange={(e) => setSellerFilter(e.target.value)}
+              className="flex-1 min-w-[220px] sm:max-w-md bg-white border border-[#D8D3C8] rounded-lg px-3 py-2 text-xs sm:text-sm text-[#132238] focus:outline-none focus:border-[#132238]"
+            >
+              <option value="">جميع البائعين</option>
+              {sellersList.map((u) => {
+                const roleName = getUserRoleDisplay(u);
+                const hasSalary = u.has_salary ?? u.fixed_salary > 0;
+                const hasCommission = u.has_commission ?? (u.role === 'SELLER' && u.commission_rate > 0);
+                const payDesc =
+                  hasSalary && hasCommission
+                    ? `راتب ${formatMoney(u.fixed_salary, 'ج.م')} + عمولة ${u.commission_rate}%`
+                    : hasSalary
+                      ? `راتب ${formatMoney(u.fixed_salary, 'ج.م')}`
+                      : hasCommission
+                        ? `عمولة ${u.commission_rate}%`
+                        : roleName;
+                return (
+                  <option key={u.id} value={String(u.id)}>
+                    {u.name} ({u.job_title?.trim() && payDesc !== roleName ? `${roleName} · ${payDesc}` : payDesc})
                   </option>
-                ))}
-              </select>
-            )}
+                );
+              })}
+            </select>
           </div>
-
-          <select
-            value={sellerFilter}
-            onChange={(e) => setSellerFilter(e.target.value)}
-            className="bg-white border border-[#E5E1D8] rounded-lg px-3 py-2 text-xs text-[#132238] focus:outline-none"
-          >
-            <option value="">جميع البائعين</option>
-            {sellersList.map((u) => {
-              const roleName = getUserRoleDisplay(u);
-              const hasSalary = u.has_salary ?? u.fixed_salary > 0;
-              const hasCommission = u.has_commission ?? (u.role === 'SELLER' && u.commission_rate > 0);
-              const payDesc =
-                hasSalary && hasCommission
-                  ? `راتب ${formatMoney(u.fixed_salary, 'ج.م')} + عمولة ${u.commission_rate}%`
-                  : hasSalary
-                    ? `راتب ${formatMoney(u.fixed_salary, 'ج.م')}`
-                    : hasCommission
-                      ? `عمولة ${u.commission_rate}%`
-                      : roleName;
-              return (
-                <option key={u.id} value={u.id}>
-                  {u.name} ({u.job_title?.trim() && payDesc !== roleName ? `${roleName} · ${payDesc}` : payDesc})
-                </option>
-              );
-            })}
-          </select>
-        </div>
-
-        {/* Quick Date Jump Presets */}
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          <span className="text-slate-500 font-semibold ml-1">وصول سريع:</span>
-          <button
-            type="button"
-            onClick={() => {
-              setPeriod('today');
-              setDate(todayStr);
-            }}
-            className="px-2.5 py-1 bg-[#FAF8F3] border border-[#E5E1D8] hover:border-[#132238] rounded-md font-semibold text-[#132238] cursor-pointer"
-          >
-            اليوم
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPeriod('today');
-              setDate(getIsoDateOffset(todayStr, -1));
-            }}
-            className="px-2.5 py-1 bg-[#FAF8F3] border border-[#E5E1D8] hover:border-[#132238] rounded-md font-semibold text-[#132238] cursor-pointer"
-          >
-            أمس
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPeriod('today');
-              setDate((prev) => getPreviousMonthSameDay(prev || todayStr));
-            }}
-            className="px-2.5 py-1 bg-[#FAF8F3] border border-[#E5E1D8] hover:border-[#132238] rounded-md font-semibold text-[#132238] cursor-pointer"
-          >
-            نفس اليوم الشهر الماضي
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPeriod('month');
-              setSelectedMonth(currentMonthStr);
-            }}
-            className="px-2.5 py-1 bg-[#FAF8F3] border border-[#E5E1D8] hover:border-[#132238] rounded-md font-semibold text-[#132238] cursor-pointer"
-          >
-            الشهر الحالي
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPeriod('month');
-              setSelectedMonth(getLastMonthStr(todayStr));
-            }}
-            className="px-2.5 py-1 bg-[#FAF8F3] border border-[#E5E1D8] hover:border-[#132238] rounded-md font-semibold text-[#132238] cursor-pointer"
-          >
-            الشهر الماضي
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPeriod('range');
-              setFromDate(`${currentMonthStr}-01`);
-              setToDate(todayStr);
-            }}
-            className="px-2.5 py-1 bg-[#FAF8F3] border border-[#E5E1D8] hover:border-[#132238] rounded-md font-semibold text-[#132238] cursor-pointer"
-          >
-            من بداية الشهر ← اليوم
-          </button>
         </div>
       </div>
 

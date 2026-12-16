@@ -6,6 +6,7 @@ import {
   Crop,
   Lock,
   MessageSquare,
+  Palette,
   RotateCcw,
   Save,
   ShieldAlert,
@@ -16,7 +17,16 @@ import {
 import { apiFetch } from '../api.ts';
 import type { ChatAvatarSettings, SystemSettings } from '../types.ts';
 import { buildAppIconVariants, buildBadgeBlobFromUrl } from '../utils/logoBadge.ts';
-import { cacheLogoDataUrlFromBlob, clearCachedLogoDataUrl } from '../utils/branding.ts';
+import {
+  DEFAULT_THEME_COLORS,
+  THEME_PRESETS,
+  applySystemThemeColors,
+  cacheLogoDataUrlFromBlob,
+  clearCachedLogoDataUrl,
+  getContrastTextColor,
+  resolveThemeColors,
+  type ThemeColorConfig,
+} from '../utils/branding.ts';
 import { ImageCropperModal } from './ImageCropperModal.tsx';
 import { UserAvatar } from './UserAvatar.tsx';
 
@@ -87,11 +97,94 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   const [brandingMsg, setBrandingMsg] = useState<string | null>(null);
   const [brandingError, setBrandingError] = useState<string | null>(null);
 
+  const initialResolvedTheme = resolveThemeColors(systemSettings);
+  const [themeDraft, setThemeDraft] = useState<ThemeColorConfig>(initialResolvedTheme);
+  const [syncInvoiceColors, setSyncInvoiceColors] = useState<boolean>(
+    initialResolvedTheme.invoice_primary_color === initialResolvedTheme.theme_primary_color &&
+      initialResolvedTheme.invoice_accent_color === initialResolvedTheme.theme_accent_color
+  );
+  const [savingTheme, setSavingTheme] = useState(false);
+
+  useEffect(() => {
+    const resolved = resolveThemeColors(systemSettings);
+    setThemeDraft(resolved);
+    setSyncInvoiceColors(
+      resolved.invoice_primary_color === resolved.theme_primary_color &&
+        resolved.invoice_accent_color === resolved.theme_accent_color
+    );
+  }, [
+    systemSettings.theme_primary_color,
+    systemSettings.theme_accent_color,
+    systemSettings.theme_bg_color,
+    systemSettings.invoice_primary_color,
+    systemSettings.invoice_accent_color,
+  ]);
+
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [resetPassword, setResetPassword] = useState('');
   const [resetAck, setResetAck] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
+
+  const updateThemeField = (patch: Partial<ThemeColorConfig>) => {
+    setThemeDraft((prev) => {
+      const merged = { ...prev, ...patch };
+      if (syncInvoiceColors) {
+        merged.invoice_primary_color = merged.theme_primary_color;
+        merged.invoice_accent_color = merged.theme_accent_color;
+      }
+      return merged;
+    });
+  };
+
+  const handleSaveTheme = async () => {
+    setBrandingMsg(null);
+    setBrandingError(null);
+    setSavingTheme(true);
+    try {
+      const payload: ThemeColorConfig = {
+        ...themeDraft,
+        invoice_primary_color: syncInvoiceColors
+          ? themeDraft.theme_primary_color
+          : themeDraft.invoice_primary_color,
+        invoice_accent_color: syncInvoiceColors
+          ? themeDraft.theme_accent_color
+          : themeDraft.invoice_accent_color,
+      };
+      const updated = await apiFetch<SystemSettings>('/api/system/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      applySystemThemeColors(updated);
+      await onSettingsUpdated(updated);
+      setBrandingMsg('تم حفظ وتطبيق ألوان التطبيق والفواتير بنجاح.');
+    } catch (err) {
+      setBrandingError(err instanceof Error ? err.message : 'تعذر حفظ ألوان النظام');
+    } finally {
+      setSavingTheme(false);
+    }
+  };
+
+  const handleResetTheme = async () => {
+    setBrandingMsg(null);
+    setBrandingError(null);
+    setSavingTheme(true);
+    try {
+      const updated = await apiFetch<SystemSettings>('/api/system/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({ reset_theme: true }),
+      });
+      setThemeDraft({ ...DEFAULT_THEME_COLORS });
+      setSyncInvoiceColors(true);
+      applySystemThemeColors(updated);
+      await onSettingsUpdated(updated);
+      setBrandingMsg('تمت استعادة الألوان الافتراضية للتطبيق والفواتير.');
+    } catch (err) {
+      setBrandingError(err instanceof Error ? err.message : 'تعذر استعادة الألوان الافتراضية');
+    } finally {
+      setSavingTheme(false);
+    }
+  };
 
   const handleSaveName = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -641,6 +734,269 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           </div>
         </section>
       </div>
+
+      {/* App & Invoice Colors Customization (Admin Only) */}
+      <section className="bg-white border border-[#E5E1D8] rounded-xl p-5 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#F0EDE6]">
+          <div>
+            <h2 className="text-base font-bold text-[#132238]">ألوان ومظهر التطبيق والفواتير</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              خصص ألوان واجهة التطبيق والفواتير والتقارير المطبوعة بما يناسب هوية البازار وتُطبق فوراً لدى جميع المستخدمين.
+            </p>
+          </div>
+          <Palette className="w-5 h-5 text-[#C89B3C] shrink-0" />
+        </div>
+
+        {/* Ready-Made Presets */}
+        <div className="space-y-2">
+          <div className="text-xs font-bold text-[#132238]">قوالب ألوان جاهزة</div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {THEME_PRESETS.map((preset) => {
+              const isSelected =
+                themeDraft.theme_primary_color === preset.colors.theme_primary_color &&
+                themeDraft.theme_accent_color === preset.colors.theme_accent_color &&
+                themeDraft.theme_bg_color === preset.colors.theme_bg_color;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => {
+                    setThemeDraft({ ...preset.colors });
+                    setSyncInvoiceColors(true);
+                  }}
+                  className={`text-right p-3 rounded-xl border transition-colors cursor-pointer flex items-center gap-3 ${
+                    isSelected
+                      ? 'border-[#132238] bg-[#FAF8F3] ring-1 ring-[#132238]'
+                      : 'border-[#E5E1D8] bg-white hover:bg-[#FAF8F3]'
+                  }`}
+                >
+                  <div className="flex items-center -space-x-1 space-x-reverse shrink-0">
+                    <span
+                      className="w-6 h-6 rounded-full border border-white shadow-xs"
+                      style={{ backgroundColor: preset.colors.theme_primary_color }}
+                    />
+                    <span
+                      className="w-6 h-6 rounded-full border border-white shadow-xs"
+                      style={{ backgroundColor: preset.colors.theme_accent_color }}
+                    />
+                    <span
+                      className="w-5 h-5 rounded-full border border-slate-300 shadow-xs"
+                      style={{ backgroundColor: preset.colors.theme_bg_color }}
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-bold text-[#132238] truncate">{preset.name}</div>
+                    <div className="text-[11px] text-slate-500 truncate">{preset.description}</div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Custom Color Pickers */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 pt-2 border-t border-[#F0EDE6]">
+          <div className="space-y-4">
+            <div className="text-xs font-bold text-[#132238]">تخصيص ألوان التطبيق يدوياً</div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <label className="p-3 rounded-xl bg-[#FAF8F3] border border-[#E5E1D8] space-y-2 cursor-pointer block">
+                <span className="block text-[11px] font-bold text-[#132238]">اللون الأساسي</span>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={themeDraft.theme_primary_color}
+                    onChange={(e) =>
+                      updateThemeField({ theme_primary_color: e.target.value.toUpperCase() })
+                    }
+                    className="w-9 h-9 rounded border border-[#D8D3C8] bg-white cursor-pointer"
+                  />
+                  <span className="text-xs font-mono-num font-bold text-slate-700" dir="ltr">
+                    {themeDraft.theme_primary_color}
+                  </span>
+                </div>
+              </label>
+
+              <label className="p-3 rounded-xl bg-[#FAF8F3] border border-[#E5E1D8] space-y-2 cursor-pointer block">
+                <span className="block text-[11px] font-bold text-[#132238]">اللون الثانوي / الذهبي</span>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={themeDraft.theme_accent_color}
+                    onChange={(e) =>
+                      updateThemeField({ theme_accent_color: e.target.value.toUpperCase() })
+                    }
+                    className="w-9 h-9 rounded border border-[#D8D3C8] bg-white cursor-pointer"
+                  />
+                  <span className="text-xs font-mono-num font-bold text-slate-700" dir="ltr">
+                    {themeDraft.theme_accent_color}
+                  </span>
+                </div>
+              </label>
+
+              <label className="p-3 rounded-xl bg-[#FAF8F3] border border-[#E5E1D8] space-y-2 cursor-pointer block">
+                <span className="block text-[11px] font-bold text-[#132238]">لون خلفية الشاشات</span>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={themeDraft.theme_bg_color}
+                    onChange={(e) =>
+                      updateThemeField({ theme_bg_color: e.target.value.toUpperCase() })
+                    }
+                    className="w-9 h-9 rounded border border-[#D8D3C8] bg-white cursor-pointer"
+                  />
+                  <span className="text-xs font-mono-num font-bold text-slate-700" dir="ltr">
+                    {themeDraft.theme_bg_color}
+                  </span>
+                </div>
+              </label>
+            </div>
+
+            <div className="space-y-3 pt-2">
+              <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-[#FAF8F3] border border-[#E5E1D8] text-xs text-[#132238] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={syncInvoiceColors}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setSyncInvoiceColors(checked);
+                    if (checked) {
+                      setThemeDraft((prev) => ({
+                        ...prev,
+                        invoice_primary_color: prev.theme_primary_color,
+                        invoice_accent_color: prev.theme_accent_color,
+                      }));
+                    }
+                  }}
+                  className="accent-[#132238] cursor-pointer"
+                />
+                <span className="font-bold">تطبيق نفس الألوان على الفواتير والتقارير المطبوعة تلقائياً</span>
+              </label>
+
+              {!syncInvoiceColors && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="p-3 rounded-xl bg-[#FAF8F3] border border-[#E5E1D8] space-y-2 cursor-pointer block">
+                    <span className="block text-[11px] font-bold text-[#132238]">لون رأس الفاتورة والتقرير</span>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="color"
+                        value={themeDraft.invoice_primary_color}
+                        onChange={(e) =>
+                          setThemeDraft((prev) => ({
+                            ...prev,
+                            invoice_primary_color: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        className="w-9 h-9 rounded border border-[#D8D3C8] bg-white cursor-pointer"
+                      />
+                      <span className="text-xs font-mono-num font-bold text-slate-700" dir="ltr">
+                        {themeDraft.invoice_primary_color}
+                      </span>
+                    </div>
+                  </label>
+
+                  <label className="p-3 rounded-xl bg-[#FAF8F3] border border-[#E5E1D8] space-y-2 cursor-pointer block">
+                    <span className="block text-[11px] font-bold text-[#132238]">لون شريط الفاتورة الثانوي</span>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="color"
+                        value={themeDraft.invoice_accent_color}
+                        onChange={(e) =>
+                          setThemeDraft((prev) => ({
+                            ...prev,
+                            invoice_accent_color: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        className="w-9 h-9 rounded border border-[#D8D3C8] bg-white cursor-pointer"
+                      />
+                      <span className="text-xs font-mono-num font-bold text-slate-700" dir="ltr">
+                        {themeDraft.invoice_accent_color}
+                      </span>
+                    </div>
+                  </label>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Live Theme & Invoice Preview */}
+          <div
+            className="rounded-xl border border-[#E5E1D8] p-4 space-y-3"
+            style={{ backgroundColor: themeDraft.theme_bg_color }}
+          >
+            <div className="text-xs font-bold text-[#132238]">معاينة فورية لشكل التطبيق والفاتورة</div>
+
+            {/* Mini App Header */}
+            <div
+              className="rounded-lg p-3 flex items-center justify-between gap-2"
+              style={{
+                backgroundColor: themeDraft.theme_primary_color,
+                color: getContrastTextColor(themeDraft.theme_primary_color, '#132238'),
+              }}
+            >
+              <span className="text-xs font-bold truncate">
+                {systemName.trim() || systemSettings.system_name}
+              </span>
+              <span
+                className="px-2.5 py-1 rounded-md text-[11px] font-bold"
+                style={{
+                  backgroundColor: themeDraft.theme_accent_color,
+                  color: getContrastTextColor(themeDraft.theme_accent_color, '#132238'),
+                }}
+              >
+                زر أساسي
+              </span>
+            </div>
+
+            {/* Mini Printed Invoice Banner */}
+            <div className="bg-white border border-[#E5E1D8] rounded-lg p-3 space-y-2">
+              <div
+                className="rounded-md px-3 py-2.5 flex items-center justify-between gap-2"
+                style={{
+                  backgroundColor: themeDraft.invoice_primary_color,
+                  color: getContrastTextColor(themeDraft.invoice_primary_color, '#132238'),
+                  borderBottom: `4px solid ${themeDraft.invoice_accent_color}`,
+                }}
+              >
+                <div className="text-xs font-bold truncate">
+                  {systemName.trim() || systemSettings.system_name} — فاتورة مبيعات
+                </div>
+                <span
+                  className="text-[10px] font-bold px-2 py-0.5 rounded border"
+                  style={{ borderColor: themeDraft.invoice_accent_color }}
+                >
+                  #1001
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-slate-600 px-1">
+                <span>الصافي المستحق</span>
+                <span className="font-bold text-emerald-700 font-mono-num">1,250.00 ج.م</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-[#F0EDE6]">
+          <button
+            type="button"
+            disabled={savingTheme}
+            onClick={() => void handleSaveTheme()}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#132238] hover:bg-[#1C3150] text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+          >
+            <Save className="w-4 h-4 text-[#E5BD67]" />
+            <span>{savingTheme ? 'جاري التطبيق...' : 'حفظ الألوان وتطبيقها'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={savingTheme}
+            onClick={() => void handleResetTheme()}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-[#D8D3C8] bg-[#FAF8F3] hover:bg-white text-[#132238] text-xs font-bold disabled:opacity-50 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>استعادة الألوان الافتراضية</span>
+          </button>
+        </div>
+      </section>
 
       {/* Full System Factory Reset (Admin Only) */}
       <section className="bg-white border border-red-200 rounded-xl p-5 space-y-5">

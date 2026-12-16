@@ -2195,10 +2195,12 @@ export async function buildSuperAdminProfitSummary(options: {
   >();
 
   for (const u of userRows) {
-    if (u.role !== 'SELLER') continue;
-    if (options.sellerId && u.id !== options.sellerId) continue;
-    sellerStatsMap.set(u.id, {
-      seller_id: u.id,
+    const uid = Number(u.id);
+    const matchesSelected = options.sellerId !== undefined && uid === Number(options.sellerId);
+    if (!matchesSelected && u.role !== 'SELLER') continue;
+    if (options.sellerId !== undefined && !matchesSelected) continue;
+    sellerStatsMap.set(uid, {
+      seller_id: uid,
       seller_name: u.name,
       is_active: Boolean(u.is_active),
       fixed_salary: Number(u.fixed_salary ?? 0),

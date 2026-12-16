@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Calendar, ChevronLeft, ChevronRight, FileDown, Printer, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { FileDown, Printer, RefreshCw, X } from 'lucide-react';
 import { apiFetch, formatMoney } from '../api.ts';
 import type {
   DailyCommissionReport,
@@ -13,6 +13,7 @@ import {
   downloadSuperAdminPdfReport,
 } from '../utils/pdfReport.ts';
 import { printAdminCommissionReport, printSuperAdminReport } from '../utils/reportPrint.ts';
+import { ArabicPeriodSelector } from './ArabicPeriodSelector.tsx';
 
 export interface ReportFilterState {
   period: ReportPeriodMode;
@@ -35,28 +36,6 @@ interface ReportPrintModalProps {
   onClose: () => void;
 }
 
-function getIsoDateOffset(baseIso: string, deltaDays: number): string {
-  const [y, m, d] = baseIso.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
-  dt.setUTCDate(dt.getUTCDate() + deltaDays);
-  return dt.toISOString().slice(0, 10);
-}
-
-function getPreviousMonthSameDay(baseIso: string): string {
-  const [y, m, d] = baseIso.split('-').map(Number);
-  const targetMonthIndex = (m || 1) - 2; // previous month 0-based
-  const probe = new Date(Date.UTC(y, targetMonthIndex, 1));
-  const lastDayOfTargetMonth = new Date(Date.UTC(probe.getUTCFullYear(), probe.getUTCMonth() + 1, 0)).getUTCDate();
-  const clampedDay = Math.min(d || 1, lastDayOfTargetMonth);
-  return new Date(Date.UTC(probe.getUTCFullYear(), probe.getUTCMonth(), clampedDay)).toISOString().slice(0, 10);
-}
-
-function getLastMonthStr(todayIso: string): string {
-  const [y, m] = todayIso.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, (m || 1) - 2, 1));
-  return dt.toISOString().slice(0, 7);
-}
-
 export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
   open,
   user,
@@ -67,27 +46,36 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
   onApplyToView,
   onClose,
 }) => {
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const currentYear = Number(todayStr.slice(0, 4));
   const isSuperAdmin = user.role === 'SUPER_ADMIN';
 
   const [filter, setFilter] = useState<ReportFilterState>(initialFilter);
   const [loading, setLoading] = useState(false);
   const [acting, setActing] = useState<'print' | 'pdf' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [superSummary, setSuperSummary] = useState<SuperAdminProfitSummary | null>(null);
   const [adminReport, setAdminReport] = useState<DailyCommissionReport | null>(null);
 
+  const wasOpenRef = useRef(false);
+  const reqSeqRef = useRef(0);
+
+  // Sync from initialFilter ONLY when modal transitions from closed -> open,
+  // so background 2-second polling in App.tsx never resets the modal or cancels requests.
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setFilter(initialFilter);
       setError(null);
+      setSuperSummary(null);
+      setAdminReport(null);
     }
+    wasOpenRef.current = open;
   }, [open, initialFilter]);
 
   useEffect(() => {
     if (!open) return;
-    let active = true;
+
+    const controller = new AbortController();
+    const mySeq = ++reqSeqRef.current;
 
     const loadPreview = async () => {
       setLoading(true);
@@ -111,29 +99,49 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
 
         if (isSuperAdmin) {
           const data = await apiFetch<SuperAdminProfitSummary>(
-            `/api/super-admin/profit-summary?${params.toString()}`
+            `/api/super-admin/profit-summary?${params.toString()}`,
+            { signal: controller.signal }
           );
-          if (active) setSuperSummary(data);
+          if (reqSeqRef.current === mySeq) {
+            setSuperSummary(data);
+          }
         } else {
           const data = await apiFetch<DailyCommissionReport>(
-            `/api/reports/commissions?${params.toString()}`
+            `/api/reports/commissions?${params.toString()}`,
+            { signal: controller.signal }
           );
-          if (active) setAdminReport(data);
+          if (reqSeqRef.current === mySeq) {
+            setAdminReport(data);
+          }
         }
       } catch (err) {
-        if (active) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (reqSeqRef.current === mySeq) {
           setError(err instanceof Error ? err.message : 'تعذر جلب بيانات التقرير للفترة المحددة');
         }
       } finally {
-        if (active) setLoading(false);
+        if (reqSeqRef.current === mySeq) {
+          setLoading(false);
+        }
       }
     };
 
     void loadPreview();
     return () => {
-      active = false;
+      controller.abort();
     };
-  }, [open, filter, isSuperAdmin]);
+  }, [
+    open,
+    filter.period,
+    filter.selectedDay,
+    filter.fromDate,
+    filter.toDate,
+    filter.selectedMonth,
+    filter.selectedYear,
+    filter.sellerFilter,
+    isSuperAdmin,
+    retryNonce,
+  ]);
 
   const liveSuper = useMemo(() => {
     if (!superSummary) return null;
@@ -163,11 +171,6 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
   }, [adminReport]);
 
   if (!open) return null;
-
-  const yearOptions: string[] = [];
-  for (let y = currentYear; y >= currentYear - 4; y--) {
-    yearOptions.push(String(y));
-  }
 
   const sellerFilterName = filter.sellerFilter
     ? sellersList.find((u) => String(u.id) === filter.sellerFilter)?.name
@@ -209,6 +212,7 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
           summary: superSummary,
           draftRates,
           ownerName: user.name,
+          sellerFilterName,
           invoiceSortOrder,
         });
       } else if (!isSuperAdmin && adminReport) {
@@ -231,19 +235,20 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
       <div className="w-full max-w-2xl bg-white rounded-t-2xl sm:rounded-xl border border-[#E5E1D8] overflow-hidden max-h-[92dvh] flex flex-col my-auto">
         {/* Header */}
         <div className="px-5 py-4 bg-[#132238] text-white flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2.5">
-            <Printer className="w-5 h-5 text-[#E5BD67]" />
-            <div>
-              <h3 className="text-base font-bold">طباعة وتصدير التقرير حسب التاريخ</h3>
-              <p className="text-[11px] text-slate-300">
-                اختر يوماً معيناً أو شهراً أو فترة من تاريخ إلى تاريخ ثم راجع الملخص واطبع مباشرة
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Printer className="w-5 h-5 text-[#E5BD67] shrink-0" />
+            <div className="min-w-0">
+              <h3 className="text-base font-bold truncate">طباعة وتصدير التقرير حسب التاريخ</h3>
+              <p className="text-[11px] text-slate-300 truncate">
+                اختر يوماً أو شهراً أو سنة أو فترة محددة ثم راجع الملخص واطبع كفاتورة متكاملة
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="text-slate-300 hover:text-white p-1 cursor-pointer"
+            className="text-slate-300 hover:text-white p-1 cursor-pointer shrink-0"
+            aria-label="إغلاق"
           >
             <X className="w-5 h-5" />
           </button>
@@ -251,252 +256,65 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
 
         {/* Body */}
         <div className="p-4 sm:p-5 space-y-4 overflow-y-auto overscroll-contain">
-          {/* Period Mode Tabs */}
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center gap-1.5 p-1 bg-[#FAF8F3] border border-[#E5E1D8] rounded-xl">
-              {(
-                [
-                  { id: 'today', label: 'يوم محدد' },
-                  { id: 'range', label: 'فترة من - إلى' },
-                  { id: 'month', label: 'شهر محدد' },
-                  { id: 'year', label: 'سنة محددة' },
-                  { id: 'total', label: 'الكلي' },
-                ] as const
-              ).map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setFilter((prev) => ({ ...prev, period: p.id }))}
-                  className={`flex-1 min-w-[80px] px-3 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
-                    filter.period === p.id
-                      ? 'bg-[#132238] text-white font-bold'
-                      : 'text-slate-700 hover:bg-white'
-                  }`}
-                >
-                  {p.label}
-                </button>
+          <ArabicPeriodSelector
+            value={filter}
+            onChange={(nextPeriod) => setFilter((prev) => ({ ...prev, ...nextPeriod }))}
+          />
+
+          {/* Seller Filter */}
+          <div className="bg-[#FAF8F3] border border-[#E5E1D8] rounded-xl p-3">
+            <label className="block text-xs font-semibold text-[#132238] mb-1">
+              البائع (جميع البائعين أو بائع محدد)
+            </label>
+            <select
+              value={filter.sellerFilter}
+              onChange={(e) => setFilter((prev) => ({ ...prev, sellerFilter: e.target.value }))}
+              className="w-full px-3 py-2 bg-white border border-[#D8D3C8] rounded-lg text-sm text-[#132238] focus:outline-none focus:border-[#132238]"
+            >
+              <option value="">جميع البائعين</option>
+              {sellersList.map((u) => (
+                <option key={u.id} value={String(u.id)}>
+                  {u.name}
+                </option>
               ))}
-            </div>
-
-            {/* Quick Date Shortcuts */}
-            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              <span className="text-slate-500 font-semibold ml-1">اختصار سريع:</span>
-              <button
-                type="button"
-                onClick={() => setFilter((prev) => ({ ...prev, period: 'today', selectedDay: todayStr }))}
-                className="px-2.5 py-1 bg-[#FAF8F3] border border-[#D8D3C8] hover:border-[#132238] rounded-md font-semibold text-[#132238] cursor-pointer"
-              >
-                اليوم
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setFilter((prev) => ({
-                    ...prev,
-                    period: 'today',
-                    selectedDay: getIsoDateOffset(todayStr, -1),
-                  }))
-                }
-                className="px-2.5 py-1 bg-[#FAF8F3] border border-[#D8D3C8] hover:border-[#132238] rounded-md font-semibold text-[#132238] cursor-pointer"
-              >
-                أمس
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setFilter((prev) => ({
-                    ...prev,
-                    period: 'today',
-                    selectedDay: getPreviousMonthSameDay(prev.selectedDay || todayStr),
-                  }))
-                }
-                className="px-2.5 py-1 bg-[#FAF8F3] border border-[#D8D3C8] hover:border-[#132238] rounded-md font-semibold text-[#132238] cursor-pointer"
-              >
-                نفس اليوم الشهر الماضي
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setFilter((prev) => ({
-                    ...prev,
-                    period: 'month',
-                    selectedMonth: todayStr.slice(0, 7),
-                  }))
-                }
-                className="px-2.5 py-1 bg-[#FAF8F3] border border-[#D8D3C8] hover:border-[#132238] rounded-md font-semibold text-[#132238] cursor-pointer"
-              >
-                الشهر الحالي
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setFilter((prev) => ({
-                    ...prev,
-                    period: 'month',
-                    selectedMonth: getLastMonthStr(todayStr),
-                  }))
-                }
-                className="px-2.5 py-1 bg-[#FAF8F3] border border-[#D8D3C8] hover:border-[#132238] rounded-md font-semibold text-[#132238] cursor-pointer"
-              >
-                الشهر الماضي
-              </button>
-            </div>
-          </div>
-
-          {/* Date Inputs + Seller Filter */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-[#FAF8F3] border border-[#E5E1D8] rounded-xl p-3.5">
-            {filter.period === 'today' && (
-              <div>
-                <label className="block text-xs font-semibold text-[#132238] mb-1">
-                  اختر التاريخ / اليوم *
-                </label>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setFilter((prev) => ({
-                        ...prev,
-                        selectedDay: getIsoDateOffset(prev.selectedDay, -1),
-                      }))
-                    }
-                    className="p-2 bg-white border border-[#D8D3C8] rounded-lg text-[#132238] hover:border-[#132238] cursor-pointer"
-                    title="اليوم السابق"
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                  <input
-                    type="date"
-                    value={filter.selectedDay}
-                    onChange={(e) =>
-                      setFilter((prev) => ({ ...prev, selectedDay: e.target.value || todayStr }))
-                    }
-                    className="flex-1 px-3 py-2 bg-white border border-[#D8D3C8] rounded-lg text-sm font-mono-num text-[#132238] focus:outline-none focus:border-[#132238]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setFilter((prev) => ({
-                        ...prev,
-                        selectedDay: getIsoDateOffset(prev.selectedDay, 1),
-                      }))
-                    }
-                    className="p-2 bg-white border border-[#D8D3C8] rounded-lg text-[#132238] hover:border-[#132238] cursor-pointer"
-                    title="اليوم التالي"
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {filter.period === 'range' && (
-              <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-[#132238] mb-1">من تاريخ *</label>
-                  <input
-                    type="date"
-                    value={filter.fromDate}
-                    onChange={(e) =>
-                      setFilter((prev) => ({ ...prev, fromDate: e.target.value || todayStr }))
-                    }
-                    className="w-full px-3 py-2 bg-white border border-[#D8D3C8] rounded-lg text-sm font-mono-num text-[#132238] focus:outline-none focus:border-[#132238]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#132238] mb-1">إلى تاريخ *</label>
-                  <input
-                    type="date"
-                    value={filter.toDate}
-                    onChange={(e) =>
-                      setFilter((prev) => ({ ...prev, toDate: e.target.value || todayStr }))
-                    }
-                    className="w-full px-3 py-2 bg-white border border-[#D8D3C8] rounded-lg text-sm font-mono-num text-[#132238] focus:outline-none focus:border-[#132238]"
-                  />
-                </div>
-              </div>
-            )}
-
-            {filter.period === 'month' && (
-              <div>
-                <label className="block text-xs font-semibold text-[#132238] mb-1">اختر الشهر *</label>
-                <input
-                  type="month"
-                  value={filter.selectedMonth}
-                  onChange={(e) =>
-                    setFilter((prev) => ({
-                      ...prev,
-                      selectedMonth: e.target.value || todayStr.slice(0, 7),
-                    }))
-                  }
-                  className="w-full px-3 py-2 bg-white border border-[#D8D3C8] rounded-lg text-sm font-mono-num text-[#132238] focus:outline-none focus:border-[#132238]"
-                />
-              </div>
-            )}
-
-            {filter.period === 'year' && (
-              <div>
-                <label className="block text-xs font-semibold text-[#132238] mb-1">اختر السنة *</label>
-                <select
-                  value={filter.selectedYear}
-                  onChange={(e) => setFilter((prev) => ({ ...prev, selectedYear: e.target.value }))}
-                  className="w-full px-3 py-2 bg-white border border-[#D8D3C8] rounded-lg text-sm font-mono-num text-[#132238] focus:outline-none focus:border-[#132238]"
-                >
-                  {yearOptions.map((y) => (
-                    <option key={y} value={y}>
-                      سنة {y}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {filter.period === 'total' && (
-              <div className="flex items-center gap-2 text-xs text-slate-600 bg-white border border-[#E5E1D8] rounded-lg px-3 py-2">
-                <Calendar className="w-4 h-4 text-[#C89B3C]" />
-                <span>سيتم طباعة التقرير الكلي الشامل لجميع الفترات المسجلة.</span>
-              </div>
-            )}
-
-            <div>
-              <label className="block text-xs font-semibold text-[#132238] mb-1">البائع (اختياري)</label>
-              <select
-                value={filter.sellerFilter}
-                onChange={(e) => setFilter((prev) => ({ ...prev, sellerFilter: e.target.value }))}
-                className="w-full px-3 py-2 bg-white border border-[#D8D3C8] rounded-lg text-sm text-[#132238] focus:outline-none focus:border-[#132238]"
-              >
-                <option value="">جميع البائعين</option>
-                {sellersList.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+            </select>
           </div>
 
           {error && (
-            <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
-              {error}
+            <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-center justify-between gap-2">
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => setRetryNonce((n) => n + 1)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-red-300 text-red-700 rounded-md font-bold cursor-pointer shrink-0"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                إعادة المحاولة
+              </button>
             </div>
           )}
 
           {/* Live Summary Preview */}
           <div className="border border-[#E5E1D8] rounded-xl overflow-hidden">
-            <div className="px-4 py-2.5 bg-[#FAF8F3] border-b border-[#E5E1D8] flex items-center justify-between text-xs">
-              <span className="font-bold text-[#132238]">معاينة سريعة قبل الطباعة</span>
+            <div className="px-4 py-2.5 bg-[#FAF8F3] border-b border-[#E5E1D8] flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-[#132238]">
+                معاينة سريعة قبل الطباعة{sellerFilterName ? ` — ${sellerFilterName}` : ''}
+              </span>
               <span className="font-mono-num text-slate-600 font-semibold">
-                {isSuperAdmin
-                  ? superSummary
-                    ? `${superSummary.report_type_label} (${superSummary.period_value})`
-                    : '...'
-                  : adminReport
-                    ? adminReport.period_label || adminReport.date
-                    : '...'}
+                {loading
+                  ? 'جاري التحديث...'
+                  : isSuperAdmin
+                    ? superSummary
+                      ? `${superSummary.report_type_label} (${superSummary.period_value})`
+                      : '—'
+                    : adminReport
+                      ? adminReport.period_label || adminReport.date
+                      : '—'}
               </span>
             </div>
 
             {loading ? (
-              <div className="p-6 text-center text-xs text-slate-500">جاري جلب مبيعات الفترة المحددة...</div>
+              <div className="p-6 text-center text-xs text-slate-500">جاري جلب بيانات الفترة المحددة...</div>
             ) : isSuperAdmin && liveSuper && superSummary ? (
               <div className="p-4 space-y-3">
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -552,17 +370,19 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
                   </div>
                 )}
 
-                {superSummary.supplier_purchases_totals && superSummary.supplier_purchases_totals.orders_count > 0 && (
-                  <div className="px-3 py-2 rounded-lg bg-[#FAF8F3] border border-[#E5E1D8] flex flex-wrap items-center justify-between gap-2 text-xs font-mono-num">
-                    <span className="font-bold text-[#132238]">
-                      مشتريات الموردين ({superSummary.supplier_purchases_totals.orders_count} توريد):{' '}
-                      {formatMoney(superSummary.supplier_purchases_totals.total_cost_egp, 'ج.م')}
-                    </span>
-                    <span className="text-emerald-700 font-semibold">
-                      المسدد: {formatMoney(superSummary.supplier_purchases_totals.total_paid_egp, 'ج.م')}
-                    </span>
-                  </div>
-                )}
+                {!sellerFilterName &&
+                  superSummary.supplier_purchases_totals &&
+                  superSummary.supplier_purchases_totals.orders_count > 0 && (
+                    <div className="px-3 py-2 rounded-lg bg-[#FAF8F3] border border-[#E5E1D8] flex flex-wrap items-center justify-between gap-2 text-xs font-mono-num">
+                      <span className="font-bold text-[#132238]">
+                        مشتريات الموردين ({superSummary.supplier_purchases_totals.orders_count} توريد):{' '}
+                        {formatMoney(superSummary.supplier_purchases_totals.total_cost_egp, 'ج.م')}
+                      </span>
+                      <span className="text-emerald-700 font-semibold">
+                        المسدد: {formatMoney(superSummary.supplier_purchases_totals.total_paid_egp, 'ج.م')}
+                      </span>
+                    </div>
+                  )}
               </div>
             ) : !isSuperAdmin && adminReport ? (
               <div className="p-4 space-y-3">
@@ -607,19 +427,25 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
                   </div>
                 )}
 
-                {adminReport.supplier_purchases_totals && adminReport.supplier_purchases_totals.orders_count > 0 && (
-                  <div className="px-3 py-2 rounded-lg bg-[#FAF8F3] border border-[#E5E1D8] flex flex-wrap items-center justify-between gap-2 text-xs font-mono-num">
-                    <span className="font-bold text-[#132238]">
-                      مشتريات الموردين ({adminReport.supplier_purchases_totals.orders_count}):{' '}
-                      {formatMoney(adminReport.supplier_purchases_totals.total_cost_egp, 'ج.م')}
-                    </span>
-                    <span className="text-emerald-700 font-semibold">
-                      المسدد: {formatMoney(adminReport.supplier_purchases_totals.total_paid_egp, 'ج.م')}
-                    </span>
-                  </div>
-                )}
+                {!sellerFilterName &&
+                  adminReport.supplier_purchases_totals &&
+                  adminReport.supplier_purchases_totals.orders_count > 0 && (
+                    <div className="px-3 py-2 rounded-lg bg-[#FAF8F3] border border-[#E5E1D8] flex flex-wrap items-center justify-between gap-2 text-xs font-mono-num">
+                      <span className="font-bold text-[#132238]">
+                        مشتريات الموردين ({adminReport.supplier_purchases_totals.orders_count}):{' '}
+                        {formatMoney(adminReport.supplier_purchases_totals.total_cost_egp, 'ج.م')}
+                      </span>
+                      <span className="text-emerald-700 font-semibold">
+                        المسدد: {formatMoney(adminReport.supplier_purchases_totals.total_paid_egp, 'ج.م')}
+                      </span>
+                    </div>
+                  )}
               </div>
-            ) : null}
+            ) : (
+              <div className="p-6 text-center text-xs text-slate-500">
+                اختر الفترة أو اضغط إعادة المحاولة لعرض المعاينة.
+              </div>
+            )}
           </div>
         </div>
 

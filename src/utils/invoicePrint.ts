@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { formatDateTime, formatMoney } from '../api.ts';
 import type { Invoice } from '../types.ts';
-import { getActiveBazaarName, hasArabicText } from './branding.ts';
+import { getActiveBazaarName, getActiveInvoiceColors, hasArabicText } from './branding.ts';
 import { executeSmartPrint } from './printSheet.ts';
 
 export interface SalesInvoicePrintOptions {
@@ -61,6 +61,7 @@ function formatInvoiceMoney(amount: number, symbol: string, isEn: boolean): stri
 function getInvoicePrintStyles(isEn: boolean): string {
   const dir = isEn ? 'ltr' : 'rtl';
   const align = isEn ? 'left' : 'right';
+  const colors = getActiveInvoiceColors();
   return `
     @page { size: A4 portrait; margin: 14mm; }
     * { box-sizing: border-box; }
@@ -81,10 +82,10 @@ function getInvoicePrintStyles(isEn: boolean): string {
       margin: 0 auto;
     }
     .header {
-      background: #132238;
-      color: #ffffff;
+      background: ${colors.primary};
+      color: ${colors.onPrimary};
       padding: 16px 20px;
-      border-bottom: 4px solid #C89B3C;
+      border-bottom: 4px solid ${colors.accent};
       border-radius: 8px;
       margin-bottom: 14px;
       display: flex;
@@ -92,12 +93,12 @@ function getInvoicePrintStyles(isEn: boolean): string {
       align-items: center;
       gap: 12px;
     }
-    .header h1 { margin: 0 0 4px; font-size: 20px; font-weight: 800; }
-    .header .sub { color: #E5BD67; font-size: 13px; font-weight: 700; }
+    .header h1 { margin: 0 0 4px; font-size: 20px; font-weight: 800; color: ${colors.onPrimary}; }
+    .header .sub { color: ${colors.accentLight}; font-size: 13px; font-weight: 700; }
     .header .badge {
-      background: rgba(255,255,255,0.12);
-      border: 1px solid #C89B3C;
-      color: #FFFFFF;
+      background: ${colors.badgeBg};
+      border: 1px solid ${colors.accent};
+      color: ${colors.onPrimary};
       padding: 6px 12px;
       border-radius: 6px;
       font-size: 12px;
@@ -110,7 +111,7 @@ function getInvoicePrintStyles(isEn: boolean): string {
       grid-template-columns: repeat(2, 1fr);
       gap: 8px 16px;
       border: 1px solid #E5E1D8;
-      background: #FAF8F3;
+      background: ${colors.softBg};
       border-radius: 8px;
       padding: 12px 14px;
       margin-bottom: 14px;
@@ -119,10 +120,10 @@ function getInvoicePrintStyles(isEn: boolean): string {
     .num { font-variant-numeric: tabular-nums; font-weight: 700; }
     table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 12px; }
     th, td { border: 1px solid #E5E1D8; padding: 8px 10px; text-align: ${align}; }
-    th { background: #F1EFE9; font-weight: 700; color: #132238; }
+    th { background: ${colors.softBg}; font-weight: 700; color: ${colors.primary}; }
     .totals-box {
       border: 1px solid #E5E1D8;
-      background: #FAF8F3;
+      background: ${colors.softBg};
       border-radius: 8px;
       padding: 12px 16px;
       margin-bottom: 14px;
@@ -140,12 +141,12 @@ function getInvoicePrintStyles(isEn: boolean): string {
       border-top: 1px solid #D8D3C8;
       font-size: 16px;
       font-weight: 800;
-      color: #132238;
+      color: ${colors.primary};
     }
     .amber { color: #B45309; }
     .green { color: #047857; }
     .return-note {
-      border: 1px dashed #C89B3C;
+      border: 1px dashed ${colors.accent};
       background: #FFFDF8;
       border-radius: 8px;
       padding: 10px 14px;
@@ -172,6 +173,7 @@ export async function downloadSalesInvoicePdf(
 
   const isEn = options?.language === 'en';
   const bazaarName = getActiveBazaarName(options?.bazaarName);
+  const colors = getActiveInvoiceColors();
   const docDir: 'ltr' | 'rtl' = isEn ? 'ltr' : 'rtl';
   const defaultAlign: CanvasTextAlign = isEn ? 'left' : 'right';
 
@@ -322,29 +324,29 @@ export async function downloadSalesInvoicePdf(
   const dateLabel = isEn ? formatDateTimeEn(invoice.created_at) : formatDateTime(invoice.created_at);
 
   // Header Banner
-  drawRect(MARGIN, y, CONTENT_W, 126, '#132238');
-  drawRect(MARGIN, y + 120, CONTENT_W, 6, '#C89B3C');
+  drawRect(MARGIN, y, CONTENT_W, 126, colors.primary);
+  drawRect(MARGIN, y + 120, CONTENT_W, 6, colors.accent);
 
   if (isEn) {
     drawBidiPair(bazaarName, ' — Sales Invoice', MARGIN + 24, y + 38, {
       size: 30,
       weight: '700',
-      color: '#FFFFFF',
+      color: colors.onPrimary,
       maxWidth: CONTENT_W - 250,
     });
     drawText(`Invoice Ref: #${invoice.invoice_number}`, MARGIN + 24, y + 80, {
       size: 20,
       weight: '700',
-      color: '#E5BD67',
+      color: colors.accentLight,
       align: 'left',
       direction: 'ltr',
     });
     const badgeX = PAGE_W - MARGIN - 22 - 185;
-    drawRect(badgeX, y + 36, 185, 48, '#233856', '#C89B3C');
+    drawRect(badgeX, y + 36, 185, 48, colors.badgeBg, colors.accent);
     drawText(statusText, badgeX + 92.5, y + 60, {
       size: 18,
       weight: '700',
-      color: '#FFFFFF',
+      color: colors.onPrimary,
       align: 'center',
       maxWidth: 170,
       direction: 'ltr',
@@ -353,21 +355,21 @@ export async function downloadSalesInvoicePdf(
     drawBidiPair(bazaarName, ' — فاتورة مبيعات', PAGE_W - MARGIN - 24, y + 38, {
       size: 30,
       weight: '700',
-      color: '#FFFFFF',
+      color: colors.onPrimary,
       maxWidth: CONTENT_W - 245,
     });
     drawText(`رقم الفاتورة المرجعي: #${invoice.invoice_number}`, PAGE_W - MARGIN - 24, y + 80, {
       size: 20,
       weight: '700',
-      color: '#E5BD67',
+      color: colors.accentLight,
       align: 'right',
       direction: 'rtl',
     });
-    drawRect(MARGIN + 22, y + 36, 175, 48, '#233856', '#C89B3C');
+    drawRect(MARGIN + 22, y + 36, 175, 48, colors.badgeBg, colors.accent);
     drawText(statusText, MARGIN + 22 + 87.5, y + 60, {
       size: 18,
       weight: '700',
-      color: '#FFFFFF',
+      color: colors.onPrimary,
       align: 'center',
       maxWidth: 160,
       direction: 'rtl',
@@ -376,7 +378,7 @@ export async function downloadSalesInvoicePdf(
   y += 148;
 
   // Info Card
-  drawRect(MARGIN, y, CONTENT_W, 96, '#FAF8F3', '#E5E1D8');
+  drawRect(MARGIN, y, CONTENT_W, 96, colors.softBg, '#E5E1D8');
   if (isEn) {
     drawText(`Sale Date: ${dateLabel}`, MARGIN + 20, y + 30, {
       size: 17,
@@ -591,7 +593,7 @@ export async function downloadSalesInvoicePdf(
   y += 74;
 
   ensureSpace(64);
-  drawRect(MARGIN, y, CONTENT_W, 50, '#FFFDF8', '#C89B3C');
+  drawRect(MARGIN, y, CONTENT_W, 50, '#FFFDF8', colors.accent);
   drawText(
     isEn
       ? `Please keep this invoice and present its reference number (#${invoice.invoice_number}) for review or returns.`

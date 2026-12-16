@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { formatDateTime, formatMoney } from '../api.ts';
 import type { SupplierItem, SupplierOrderItem } from '../types.ts';
-import { getActiveBazaarName } from './branding.ts';
+import { getActiveBazaarName, getActiveInvoiceColors } from './branding.ts';
 import { executeSmartPrint } from './printSheet.ts';
 
 function escapeHtml(raw: string): string {
@@ -13,69 +13,72 @@ function escapeHtml(raw: string): string {
     .replaceAll("'", '&#39;');
 }
 
-const SUPPLIER_PRINT_STYLES = `
-  @page { size: A4 portrait; margin: 14mm; }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    padding: 0;
-    font-family: 'Cairo', 'IBM Plex Sans Arabic', Tahoma, Arial, sans-serif;
-    direction: rtl;
-    color: #132238;
-    background: #ffffff;
-    font-size: 12px;
-    line-height: 1.55;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
-  }
-  .header {
-    background: #132238;
-    color: #ffffff;
-    padding: 16px 20px;
-    border-bottom: 4px solid #C89B3C;
-    border-radius: 8px;
-    margin-bottom: 16px;
-  }
-  .header h1 { margin: 0 0 4px; font-size: 20px; font-weight: 800; }
-  .header .sub { color: #E5BD67; font-size: 13px; font-weight: 700; }
-  .header .meta { color: #CBD5E1; font-size: 11px; margin-top: 4px; }
-  .box {
-    border: 1px solid #E5E1D8;
-    background: #FAF8F3;
-    border-radius: 8px;
-    padding: 12px 14px;
-    margin-bottom: 14px;
-  }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 10px;
-    margin-bottom: 14px;
-  }
-  .kpi {
-    border: 1px solid #E5E1D8;
-    background: #FAF8F3;
-    border-radius: 8px;
-    padding: 10px 12px;
-  }
-  .kpi .label { font-size: 11px; color: #64748B; font-weight: 600; }
-  .kpi .val { font-size: 16px; font-weight: 800; margin-top: 2px; font-variant-numeric: tabular-nums; }
-  table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 11px; }
-  th, td { border: 1px solid #E5E1D8; padding: 7px 9px; text-align: right; }
-  th { background: #F1EFE9; font-weight: 700; color: #132238; }
-  .num { font-variant-numeric: tabular-nums; font-weight: 700; }
-  .green { color: #047857; }
-  .red { color: #B91C1C; }
-  .amber { color: #B45309; }
-  .footer {
-    margin-top: 18px;
-    padding-top: 8px;
-    border-top: 1px dashed #CBD5E1;
-    text-align: center;
-    font-size: 10px;
-    color: #64748B;
-  }
-`;
+function getSupplierPrintStyles(): string {
+  const colors = getActiveInvoiceColors();
+  return `
+    @page { size: A4 portrait; margin: 14mm; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: 'Cairo', 'IBM Plex Sans Arabic', Tahoma, Arial, sans-serif;
+      direction: rtl;
+      color: #132238;
+      background: #ffffff;
+      font-size: 12px;
+      line-height: 1.55;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .header {
+      background: ${colors.primary};
+      color: ${colors.onPrimary};
+      padding: 16px 20px;
+      border-bottom: 4px solid ${colors.accent};
+      border-radius: 8px;
+      margin-bottom: 16px;
+    }
+    .header h1 { margin: 0 0 4px; font-size: 20px; font-weight: 800; color: ${colors.onPrimary}; }
+    .header .sub { color: ${colors.accentLight}; font-size: 13px; font-weight: 700; }
+    .header .meta { color: ${colors.onPrimary}; opacity: 0.85; font-size: 11px; margin-top: 4px; }
+    .box {
+      border: 1px solid #E5E1D8;
+      background: ${colors.softBg};
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .kpi {
+      border: 1px solid #E5E1D8;
+      background: ${colors.softBg};
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .kpi .label { font-size: 11px; color: #64748B; font-weight: 600; }
+    .kpi .val { font-size: 16px; font-weight: 800; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 11px; }
+    th, td { border: 1px solid #E5E1D8; padding: 7px 9px; text-align: right; }
+    th { background: ${colors.softBg}; font-weight: 700; color: ${colors.primary}; }
+    .num { font-variant-numeric: tabular-nums; font-weight: 700; }
+    .green { color: #047857; }
+    .red { color: #B91C1C; }
+    .amber { color: #B45309; }
+    .footer {
+      margin-top: 18px;
+      padding-top: 8px;
+      border-top: 1px dashed #CBD5E1;
+      text-align: center;
+      font-size: 10px;
+      color: #64748B;
+    }
+  `;
+}
 
 export async function downloadSupplierOrderPdf(order: SupplierOrderItem): Promise<void> {
   if (typeof document !== 'undefined' && 'fonts' in document) {
@@ -128,29 +131,30 @@ export async function downloadSupplierOrderPdf(order: SupplierOrderItem): Promis
   const statusLabel = order.status === 'RECEIVED' ? 'تم الاستلام' : 'طلبية قيد الانتظار';
 
   const bazaarName = getActiveBazaarName();
-  drawRect(MARGIN, y, CONTENT_W, 130, '#132238');
-  drawRect(MARGIN, y + 124, CONTENT_W, 6, '#C89B3C');
+  const colors = getActiveInvoiceColors();
+  drawRect(MARGIN, y, CONTENT_W, 130, colors.primary);
+  drawRect(MARGIN, y + 124, CONTENT_W, 6, colors.accent);
   drawText(`${bazaarName} — فاتورة شراء وتوريد بضاعة`, PAGE_W - MARGIN - 24, y + 38, {
     size: 28,
     weight: '700',
-    color: '#FFFFFF',
+    color: colors.onPrimary,
     maxWidth: CONTENT_W - 48,
   });
   drawText(`رقم السند: #SUP-${order.id}  ·  الحالة: ${statusLabel}`, PAGE_W - MARGIN - 24, y + 78, {
     size: 18,
     weight: '700',
-    color: '#E5BD67',
+    color: colors.accentLight,
   });
   drawText(`تاريخ الطباعة: ${formatDateTime(new Date().toISOString())}`, PAGE_W - MARGIN - 24, y + 108, {
     size: 15,
     weight: '500',
-    color: '#CBD5E1',
+    color: colors.onPrimary,
   });
   y += 154;
 
   // Info Card
   const boxH = order.notes ? 128 : 96;
-  drawRect(MARGIN, y, CONTENT_W, boxH, '#FAF8F3', '#E5E1D8');
+  drawRect(MARGIN, y, CONTENT_W, boxH, colors.softBg, '#E5E1D8');
   drawText(
     `المورد / التاجر: ${order.supplier_name}${order.supplier_phone ? ` (${order.supplier_phone})` : ''}`,
     PAGE_W - MARGIN - 20,
@@ -305,26 +309,27 @@ export async function downloadSupplierStatementPdf(
   };
 
   const bazaarName = getActiveBazaarName();
+  const colors = getActiveInvoiceColors();
   // Header
-  drawRect(MARGIN, y, CONTENT_W, 130, '#132238');
-  drawRect(MARGIN, y + 124, CONTENT_W, 6, '#C89B3C');
+  drawRect(MARGIN, y, CONTENT_W, 130, colors.primary);
+  drawRect(MARGIN, y + 124, CONTENT_W, 6, colors.accent);
   drawText(`${bazaarName} — كشف حساب مورد / تاجر`, PAGE_W - MARGIN - 24, y + 38, {
     size: 28,
     weight: '700',
-    color: '#FFFFFF',
+    color: colors.onPrimary,
     maxWidth: CONTENT_W - 48,
   });
   drawText(
     `${supplier.name}${supplier.specialty ? `  ·  ${supplier.specialty}` : ''}`,
     PAGE_W - MARGIN - 24,
     y + 78,
-    { size: 19, weight: '700', color: '#E5BD67' }
+    { size: 19, weight: '700', color: colors.accentLight }
   );
   drawText(
     `${supplier.phone ? `هاتف: ${supplier.phone}  ·  ` : ''}تاريخ الطباعة: ${formatDateTime(new Date().toISOString())}`,
     PAGE_W - MARGIN - 24,
     y + 108,
-    { size: 15, weight: '500', color: '#CBD5E1' }
+    { size: 15, weight: '500', color: colors.onPrimary }
   );
   y += 152;
 
@@ -492,7 +497,7 @@ export async function printSupplierOrderInvoice(order: SupplierOrderItem): Promi
   await executeSmartPrint({
     title: `فاتورة شراء بضاعة #${order.id} — ${order.supplier_name}`,
     htmlBody,
-    rawStyles: SUPPLIER_PRINT_STYLES,
+    rawStyles: getSupplierPrintStyles(),
     onDownloadPdf: () => downloadSupplierOrderPdf(order),
   });
 }
@@ -563,7 +568,7 @@ export async function printSupplierStatement(
   await executeSmartPrint({
     title: `كشف حساب التاجر — ${supplier.name}`,
     htmlBody,
-    rawStyles: SUPPLIER_PRINT_STYLES,
+    rawStyles: getSupplierPrintStyles(),
     onDownloadPdf: () => downloadSupplierStatementPdf(supplier, orders),
   });
 }

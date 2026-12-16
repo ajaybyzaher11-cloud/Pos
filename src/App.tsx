@@ -43,9 +43,12 @@ import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
 import { SuppliersView } from './components/SuppliersView.tsx';
 import {
+  DEFAULT_THEME_COLORS,
+  applySystemThemeColors,
   cacheLogoDataUrlFromUrl,
   clearCachedLogoDataUrl,
   hasCachedSystemSettingsInStorage,
+  resolveThemeColors,
   setActiveBazaarName,
 } from './utils/branding.ts';
 import { BrandLogo } from './components/BrandLogo.tsx';
@@ -136,6 +139,7 @@ function loadCachedSystemSettings(): SystemSettings {
     system_logo_badge_url: null,
     group_avatar_url: null,
     team_avatar_url: null,
+    ...DEFAULT_THEME_COLORS,
   };
   try {
     const raw = localStorage.getItem(CACHED_SYSTEM_SETTINGS_KEY);
@@ -144,6 +148,7 @@ function loadCachedSystemSettings(): SystemSettings {
     return {
       ...defaults,
       ...parsed,
+      ...resolveThemeColors(parsed),
       system_name: parsed.system_name?.trim() || defaults.system_name,
     };
   } catch {
@@ -307,6 +312,7 @@ export default function App() {
   useEffect(() => {
     const resolvedName = systemSettings.system_name?.trim() || 'بازار كليوباترا';
     setActiveBazaarName(resolvedName);
+    const resolvedTheme = applySystemThemeColors(systemSettings);
     const resolvedLogo = systemSettings.system_logo_url ?? null;
     const resolvedBadge = resolvedLogo ? (systemSettings.system_logo_badge_url ?? null) : null;
     systemBrandingRef.current = {
@@ -349,12 +355,22 @@ export default function App() {
 
     const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
     if (manifestLink) {
-      const versionKey = `${resolvedName}|${resolvedLogo || 'default'}|${resolvedBadge || 'none'}`;
+      const versionKey = `${resolvedName}|${resolvedLogo || 'default'}|${resolvedBadge || 'none'}|${resolvedTheme.theme_primary_color}|${resolvedTheme.theme_bg_color}`;
       manifestLink.href = `/api/manifest.webmanifest?v=${encodeURIComponent(versionKey)}`;
     }
 
     void precacheNotificationBranding(systemBrandingRef.current);
-  }, [systemSettings.system_name, systemSettings.system_logo_url, systemSettings.system_logo_badge_url, settingsHydrated]);
+  }, [
+    systemSettings.system_name,
+    systemSettings.system_logo_url,
+    systemSettings.system_logo_badge_url,
+    systemSettings.theme_primary_color,
+    systemSettings.theme_accent_color,
+    systemSettings.theme_bg_color,
+    systemSettings.invoice_primary_color,
+    systemSettings.invoice_accent_color,
+    settingsHydrated,
+  ]);
 
   const fetchSystemSettings = useCallback(async () => {
     try {
@@ -2253,12 +2269,17 @@ export default function App() {
                 });
               }}
               onFactoryResetComplete={async () => {
-                setSystemSettings({
+                const resetDefaults: SystemSettings = {
                   system_name: 'بازار كليوباترا',
                   system_logo_url: null,
+                  system_logo_badge_url: null,
                   group_avatar_url: null,
                   team_avatar_url: null,
-                });
+                  ...DEFAULT_THEME_COLORS,
+                };
+                setSystemSettings(resetDefaults);
+                saveCachedSystemSettings(resetDefaults);
+                applySystemThemeColors(resetDefaults);
                 handleLogout('تم تصفير النظام وإعادة ضبطه بالكامل بنجاح. يمكنك الآن إنشاء حساب المدير الجديد.');
               }}
             />

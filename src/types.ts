@@ -50,6 +50,11 @@ export interface SystemSettings {
   system_logo_badge_url?: string | null;
   group_avatar_url: string | null;
   team_avatar_url: string | null;
+  theme_primary_color?: string | null;
+  theme_accent_color?: string | null;
+  theme_bg_color?: string | null;
+  invoice_primary_color?: string | null;
+  invoice_accent_color?: string | null;
 }
 
 export interface ProductSeller {

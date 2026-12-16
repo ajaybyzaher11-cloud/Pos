@@ -39,6 +39,58 @@
   }
 }
 
+:root {
+  --cb-primary: #132238;
+  --cb-primary-hover: #1C3150;
+  --cb-ink: #132238;
+  --cb-on-primary: #FFFFFF;
+  --cb-accent: #C89B3C;
+  --cb-accent-hover: #B88D32;
+  --cb-accent-light: #E5BD67;
+  --cb-on-accent: #132238;
+  --cb-bg: #F6F5F0;
+  --cb-surface-soft: #FAF8F3;
+  --cb-invoice-primary: #132238;
+  --cb-invoice-accent: #C89B3C;
+}
+
+@layer utilities {
+  .bg-\[\#132238\] { background-color: var(--cb-primary); }
+  .bg-\[\#132238\]\/10 { background-color: color-mix(in srgb, var(--cb-primary) 10%, transparent); }
+  .bg-\[\#132238\]\/80 { background-color: color-mix(in srgb, var(--cb-primary) 80%, transparent); }
+  .bg-\[\#1C3150\], .hover\:bg-\[\#1C3150\]:hover { background-color: var(--cb-primary-hover); }
+  .text-\[\#132238\], .hover\:text-\[\#132238\]:hover { color: var(--cb-ink); }
+  .bg-\[\#132238\].text-white,
+  .bg-\[\#132238\] .text-white { color: var(--cb-on-primary); }
+  .border-\[\#132238\], .hover\:border-\[\#132238\]:hover,
+  .focus\:border-\[\#132238\]:focus, .focus-within\:border-\[\#132238\]:focus-within { border-color: var(--cb-primary); }
+  .accent-\[\#132238\] { accent-color: var(--cb-primary); }
+
+  .bg-\[\#C89B3C\] { background-color: var(--cb-accent); }
+  .bg-\[\#C89B3C\]\/20 { background-color: color-mix(in srgb, var(--cb-accent) 20%, transparent); }
+  .hover\:bg-\[\#b88d32\]:hover { background-color: var(--cb-accent-hover); }
+  .bg-\[\#C89B3C\].text-\[\#132238\] { color: var(--cb-on-accent); }
+  .text-\[\#C89B3C\] { color: var(--cb-accent); }
+  .text-\[\#E5BD67\] { color: var(--cb-accent-light); }
+  .text-\[\#E5BD67\]\/90 { color: color-mix(in srgb, var(--cb-accent-light) 90%, transparent); }
+  .border-\[\#C89B3C\], .hover\:border-\[\#C89B3C\]:hover { border-color: var(--cb-accent); }
+  .border-\[\#C89B3C\]\/40 { border-color: color-mix(in srgb, var(--cb-accent) 40%, transparent); }
+  .border-\[\#C89B3C\]\/50 { border-color: color-mix(in srgb, var(--cb-accent) 50%, transparent); }
+  .border-\[\#C89B3C\]\/60 { border-color: color-mix(in srgb, var(--cb-accent) 60%, transparent); }
+  .border-\[\#E5BD67\] { border-color: var(--cb-accent-light); }
+  .ring-\[\#C89B3C\] { --tw-ring-color: var(--cb-accent); }
+  .via-\[\#C89B3C\] { --tw-gradient-via: var(--cb-accent); }
+  .selection\:bg-\[\#C89B3C\]\/25 *::selection,
+  .selection\:bg-\[\#C89B3C\]\/25::selection { background-color: color-mix(in srgb, var(--cb-accent) 25%, transparent); }
+
+  .bg-\[\#F6F5F0\] { background-color: var(--cb-bg); }
+  .bg-\[\#F6F5F0\]\/50 { background-color: color-mix(in srgb, var(--cb-bg) 50%, transparent); }
+  .bg-\[\#FAF8F3\], .hover\:bg-\[\#FAF8F3\]:hover { background-color: var(--cb-surface-soft); }
+  .bg-\[\#FAF8F3\]\/50 { background-color: color-mix(in srgb, var(--cb-surface-soft) 50%, transparent); }
+  .bg-\[\#FAF8F3\]\/60, .hover\:bg-\[\#FAF8F3\]\/60:hover { background-color: color-mix(in srgb, var(--cb-surface-soft) 60%, transparent); }
+  .bg-\[\#FAF8F3\]\/70 { background-color: color-mix(in srgb, var(--cb-surface-soft) 70%, transparent); }
+}
+
 #cb-print-sheet,
 #cb-print-preview-overlay {
   font-family: 'Cairo', 'IBM Plex Sans Arabic', Tahoma, Arial, sans-serif;

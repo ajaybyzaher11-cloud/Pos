@@ -30,6 +30,34 @@ export function getActiveBazaarName(overrideName?: string | null): string {
   return DEFAULT_BAZAAR_NAME;
 }
 
+export function getBrandFileSlug(overrideName?: string | null): string {
+  const raw = getActiveBazaarName(overrideName)
+    .trim()
+    .replace(/[\s/\\:*?"<>|]+/g, '-')
+    .replace(/[^\w\u0600-\u06FF-]+/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+  return raw || 'store';
+}
+
+export function syncDocumentBrandingMeta(name: string | null | undefined): void {
+  if (typeof document === 'undefined') return;
+  const resolved = (typeof name === 'string' ? name.trim() : '') || getActiveBazaarName();
+  const fullTitle = `${resolved} — نظام إدارة المبيعات والمخزون`;
+  const fullDesc = `تطبيق ويب متجاوب لإدارة مبيعات ومخزون ${resolved} في الوقت الفعلي بعملات مستقلة وصلاحيات هرمية.`;
+
+  document.title = fullTitle;
+
+  const setMeta = (selector: string, content: string) => {
+    const el = document.querySelector<HTMLMetaElement>(selector);
+    if (el) el.content = content;
+  };
+  setMeta('meta[name="apple-mobile-web-app-title"]', resolved);
+  setMeta('meta[name="description"]', fullDesc);
+  setMeta('meta[property="og:title"]', fullTitle);
+  setMeta('meta[property="og:description"]', fullDesc);
+}
+
 export function hasCachedSystemSettingsInStorage(): boolean {
   try {
     if (typeof localStorage === 'undefined') return false;
@@ -191,7 +219,7 @@ export const THEME_PRESETS: ThemePalettePreset[] = [
   {
     id: 'cleopatra-classic',
     name: 'الأزرق الملكي والذهبي (الافتراضي)',
-    description: 'هوية بازار كليوباترا الكلاسيكية الفاخرة',
+    description: 'الهوية الكلاسيكية الفاخرة الافتراضية',
     colors: { ...DEFAULT_THEME_COLORS },
   },
   {

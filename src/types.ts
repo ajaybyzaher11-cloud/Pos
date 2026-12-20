@@ -348,7 +348,8 @@ export interface LiveNotification {
     | 'RETURN_COMPLETED'
     | 'NOTE'
     | 'DAMAGE'
-    | 'CHAT';
+    | 'CHAT'
+    | 'APP_UPDATE';
   title: string;
   message: string;
   created_at: string;

@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { formatDateTime, formatMoney } from '../api.ts';
 import type { SupplierItem, SupplierOrderItem } from '../types.ts';
-import { getActiveBazaarName, getActiveInvoiceColors } from './branding.ts';
+import { getActiveBazaarName, getActiveInvoiceColors, getBrandFileSlug } from './branding.ts';
 import { executeSmartPrint } from './printSheet.ts';
 
 function escapeHtml(raw: string): string {
@@ -238,7 +238,7 @@ export async function downloadSupplierOrderPdf(order: SupplierOrderItem): Promis
 
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
   pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 0, 210, 297, undefined, 'FAST');
-  pdf.save(`supplier-order-${order.id}.pdf`);
+  pdf.save(`${getBrandFileSlug(bazaarName)}-supplier-order-${order.id}.pdf`);
 }
 
 export async function downloadSupplierStatementPdf(
@@ -433,7 +433,7 @@ export async function downloadSupplierStatementPdf(
     pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 0, 210, 297, undefined, 'FAST');
   });
 
-  pdf.save(`supplier-statement-${supplier.id}.pdf`);
+  pdf.save(`${getBrandFileSlug(bazaarName)}-supplier-statement-${supplier.id}.pdf`);
 }
 
 export async function printSupplierOrderInvoice(order: SupplierOrderItem): Promise<void> {
@@ -495,7 +495,7 @@ export async function printSupplierOrderInvoice(order: SupplierOrderItem): Promi
   `;
 
   await executeSmartPrint({
-    title: `فاتورة شراء بضاعة #${order.id} — ${order.supplier_name}`,
+    title: `${bazaarName} — فاتورة شراء بضاعة #${order.id} — ${order.supplier_name}`,
     htmlBody,
     rawStyles: getSupplierPrintStyles(),
     onDownloadPdf: () => downloadSupplierOrderPdf(order),
@@ -566,7 +566,7 @@ export async function printSupplierStatement(
   `;
 
   await executeSmartPrint({
-    title: `كشف حساب التاجر — ${supplier.name}`,
+    title: `${bazaarName} — كشف حساب التاجر — ${supplier.name}`,
     htmlBody,
     rawStyles: getSupplierPrintStyles(),
     onDownloadPdf: () => downloadSupplierStatementPdf(supplier, orders),

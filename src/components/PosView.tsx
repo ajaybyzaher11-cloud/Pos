@@ -514,7 +514,7 @@ export const PosView: React.FC<PosViewProps> = ({
                 <button
                   type="button"
                   onClick={() =>
-                    void printSalesInvoice(lastSavedInvoice).catch((err) =>
+                    void printSalesInvoice(lastSavedInvoice, invoicePrintOpts).catch((err) =>
                       setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'تعذر الطباعة' })
                     )
                   }
@@ -526,7 +526,7 @@ export const PosView: React.FC<PosViewProps> = ({
                 <button
                   type="button"
                   onClick={() =>
-                    void downloadSalesInvoicePdf(lastSavedInvoice).catch((err) =>
+                    void downloadSalesInvoicePdf(lastSavedInvoice, invoicePrintOpts).catch((err) =>
                       setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'تعذر تحميل PDF' })
                     )
                   }

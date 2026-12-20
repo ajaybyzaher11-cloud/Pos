@@ -23,6 +23,7 @@ import {
   applySystemThemeColors,
   cacheLogoDataUrlFromBlob,
   clearCachedLogoDataUrl,
+  setActiveBazaarName,
   getContrastTextColor,
   resolveThemeColors,
   type ThemeColorConfig,
@@ -201,9 +202,10 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
         method: 'PATCH',
         body: JSON.stringify({ system_name: trimmed }),
       });
+      setActiveBazaarName(updated.system_name);
       await onSettingsUpdated(updated);
       setSystemName(updated.system_name);
-      setBrandingMsg('تم تحديث اسم التطبيق بنجاح.');
+      setBrandingMsg('تم تحديث اسم التطبيق في الواجهة وجميع الفواتير والتقارير المطبوعة بنجاح.');
     } catch (err) {
       setBrandingError(err instanceof Error ? err.message : 'تعذر حفظ اسم النظام');
     } finally {
@@ -460,7 +462,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
             <div>
               <h2 className="text-base font-bold text-[#132238]">اسم وصورة التطبيق</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                يظهر الاسم والصورة في القائمة الجانبية وشاشة الدخول والإشعارات.
+                يظهر الاسم والصورة في الواجهة، شاشة الدخول، الإشعارات، وجميع الفواتير والتقارير المطبوعة تلقائياً.
               </p>
             </div>
             <Store className="w-5 h-5 text-[#C89B3C] shrink-0" />
@@ -476,7 +478,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                 maxLength={80}
                 value={systemName}
                 onChange={(e) => setSystemName(e.target.value)}
-                placeholder="مثال: بازار كليوباترا"
+                placeholder="اكتب اسم التطبيق أو البازار"
                 className="flex-1 px-3.5 py-2.5 border border-[#D8D3C8] rounded-lg text-sm text-[#132238] focus:outline-none focus:border-[#132238]"
               />
               <button

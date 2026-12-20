@@ -14,6 +14,7 @@ import {
   MessageSquare,
   Package,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   Settings,
@@ -50,7 +51,18 @@ import {
   hasCachedSystemSettingsInStorage,
   resolveThemeColors,
   setActiveBazaarName,
+  syncDocumentBrandingMeta,
 } from './utils/branding.ts';
+import { AppUpdateOverlays } from './components/AppUpdateOverlays.tsx';
+import {
+  applyAppUpdate,
+  clearJustUpdatedBanner,
+  dismissUpdateBanner,
+  getAppUpdateState,
+  restoreUpdateBanner,
+  subscribeAppUpdate,
+  type AppUpdateState,
+} from './utils/appUpdater.ts';
 import { BrandLogo } from './components/BrandLogo.tsx';
 import { AvatarSettingsModal, UserAvatar, type AvatarModalTarget } from './components/UserAvatar.tsx';
 import { SystemSettingsView } from './components/SystemSettingsView.tsx';
@@ -297,6 +309,7 @@ export default function App() {
     systemLogoBadgeUrl: null,
   });
   const [toasts, setToasts] = useState<LiveNotification[]>([]);
+  const [appUpdate, setAppUpdate] = useState<AppUpdateState>(() => getAppUpdateState());
   const [syncSignal, setSyncSignal] = useState(0);
   const [chatSignal, setChatSignal] = useState(0);
 
@@ -320,12 +333,7 @@ export default function App() {
       systemLogoUrl: resolvedLogo,
       systemLogoBadgeUrl: resolvedBadge,
     };
-    document.title = `${resolvedName} — نظام إدارة المبيعات والمخزون`;
-
-    const appleTitleMeta = document.querySelector<HTMLMetaElement>('meta[name="apple-mobile-web-app-title"]');
-    if (appleTitleMeta) {
-      appleTitleMeta.content = resolvedName;
-    }
+    syncDocumentBrandingMeta(resolvedName);
 
     const iconLink = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
     if (iconLink) {
@@ -376,6 +384,8 @@ export default function App() {
     try {
       const sys = await apiFetch<SystemSettings>('/api/system/settings');
       setSystemSettings(sys);
+      setActiveBazaarName(sys.system_name);
+      syncDocumentBrandingMeta(sys.system_name);
       setSettingsHydrated(true);
       saveCachedSystemSettings(sys);
       if (sys.system_logo_url) {
@@ -391,6 +401,46 @@ export default function App() {
       // ignore
     }
   }, []);
+
+  useEffect(() => {
+    return subscribeAppUpdate(setAppUpdate);
+  }, []);
+
+  useEffect(() => {
+    if (!appUpdate.justUpdated) return;
+    const timer = window.setTimeout(() => {
+      clearJustUpdatedBanner();
+    }, 6500);
+    return () => window.clearTimeout(timer);
+  }, [appUpdate.justUpdated]);
+
+  useEffect(() => {
+    if (!appUpdate.updateAvailable || !appUpdate.targetBuildId) return;
+    const notifiedKey = 'cb_notified_update_build_id';
+    try {
+      if (localStorage.getItem(notifiedKey) === appUpdate.targetBuildId) {
+        return;
+      }
+      localStorage.setItem(notifiedKey, appUpdate.targetBuildId);
+    } catch {
+      // ignore storage errors
+    }
+
+    if (getNotificationPermissionState() === 'granted') {
+      const brandName = systemBrandingRef.current.systemName || systemSettings.system_name || 'التطبيق';
+      void showOsNotification(
+        {
+          id: `app-update-${appUpdate.targetBuildId}`,
+          kind: 'APP_UPDATE',
+          title: `تحديث جديد متاح — ${brandName}`,
+          message: 'اضغط هنا لتثبيت النسخة الجديدة مع الاحتفاظ بجميع بياناتك وتسجيل دخولك كما هي.',
+          created_at: new Date().toISOString(),
+        },
+        undefined,
+        systemBrandingRef.current
+      );
+    }
+  }, [appUpdate.updateAvailable, appUpdate.targetBuildId, systemSettings.system_name]);
 
   const getDefaultTabForUser = useCallback((u: PublicUser): TabId => {
     if (u.role === 'SUPER_ADMIN' || u.role === 'ADMIN') return 'dashboard';
@@ -1245,6 +1295,11 @@ export default function App() {
     (n: LiveNotification) => {
       setNotifOpen(false);
       setMobileMenuOpen(false);
+      if (n.kind === 'APP_UPDATE') {
+        restoreUpdateBanner();
+        return;
+      }
+
       if (user) {
         dismissAlertItems([n], user.id);
       } else {
@@ -1557,35 +1612,57 @@ export default function App() {
   if (!user) {
     if (!isOnline || Boolean(bootstrapError)) {
       return (
-        <OfflineScreen
-          systemName={systemSettings.system_name}
-          systemLogoUrl={systemSettings.system_logo_url}
-          allowDynamicIconFallback={!settingsHydrated}
-          retrying={retryingOffline}
-          onRetry={async () => {
-            setRetryingOffline(true);
-            try {
-              await checkBootstrapStatus();
-            } finally {
-              setRetryingOffline(false);
-            }
-          }}
-        />
+        <>
+          <OfflineScreen
+            systemName={systemSettings.system_name}
+            systemLogoUrl={systemSettings.system_logo_url}
+            allowDynamicIconFallback={!settingsHydrated}
+            retrying={retryingOffline}
+            onRetry={async () => {
+              setRetryingOffline(true);
+              try {
+                await checkBootstrapStatus();
+              } finally {
+                setRetryingOffline(false);
+              }
+            }}
+          />
+          <AppUpdateOverlays
+            state={appUpdate}
+            systemName={systemSettings.system_name}
+            systemLogoUrl={systemSettings.system_logo_url}
+            allowDynamicIconFallback={!settingsHydrated}
+            onApply={() => void applyAppUpdate()}
+            onDismissBanner={dismissUpdateBanner}
+            onClearJustUpdated={clearJustUpdatedBanner}
+          />
+        </>
       );
     }
 
     return (
-      <AuthScreen
-        needsBootstrap={needsBootstrap}
-        persistentDbConfigured={persistentDbConfigured}
-        bootstrapError={bootstrapError}
-        sessionNotice={sessionNotice}
-        systemName={systemSettings.system_name}
-        systemLogoUrl={systemSettings.system_logo_url}
-        allowDynamicIconFallback={!settingsHydrated}
-        onRetryStatus={checkBootstrapStatus}
-        onAuthenticated={handleAuthenticated}
-      />
+      <>
+        <AuthScreen
+          needsBootstrap={needsBootstrap}
+          persistentDbConfigured={persistentDbConfigured}
+          bootstrapError={bootstrapError}
+          sessionNotice={sessionNotice}
+          systemName={systemSettings.system_name}
+          systemLogoUrl={systemSettings.system_logo_url}
+          allowDynamicIconFallback={!settingsHydrated}
+          onRetryStatus={checkBootstrapStatus}
+          onAuthenticated={handleAuthenticated}
+        />
+        <AppUpdateOverlays
+          state={appUpdate}
+          systemName={systemSettings.system_name}
+          systemLogoUrl={systemSettings.system_logo_url}
+          allowDynamicIconFallback={!settingsHydrated}
+          onApply={() => void applyAppUpdate()}
+          onDismissBanner={dismissUpdateBanner}
+          onClearJustUpdated={clearJustUpdatedBanner}
+        />
+      </>
     );
   }
 
@@ -1690,7 +1767,7 @@ export default function App() {
               <div className="text-slate-400 truncate">{roleLabel} · تغيير الصورة</div>
             </div>
           </button>
-          <PWAInstallButton variant="sidebar" />
+          <PWAInstallButton variant="sidebar" systemName={systemSettings.system_name} />
           <button
             type="button"
             onClick={() => handleLogout()}
@@ -1776,7 +1853,7 @@ export default function App() {
                   <div className="text-slate-400 truncate">{roleLabel} · تغيير الصورة</div>
                 </div>
               </button>
-              <PWAInstallButton variant="sidebar" />
+              <PWAInstallButton variant="sidebar" systemName={systemSettings.system_name} />
               <button
                 type="button"
                 onClick={() => handleLogout()}
@@ -1874,7 +1951,7 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <PWAInstallButton variant="header" />
+            <PWAInstallButton variant="header" systemName={systemSettings.system_name} />
 
             {isAdmin && activeTab !== 'pos' && (
               <button
@@ -1895,9 +1972,9 @@ export default function App() {
                 aria-label="الإشعارات"
               >
                 <Bell className="w-4 h-4" />
-                {notifications.length > 0 && (
+                {notifications.length + (appUpdate.updateAvailable ? 1 : 0) > 0 && (
                   <span className="absolute -top-1 -left-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center font-mono-num">
-                    {notifications.length}
+                    {notifications.length + (appUpdate.updateAvailable ? 1 : 0)}
                   </span>
                 )}
               </button>
@@ -1973,7 +2050,36 @@ export default function App() {
                   )}
 
                   <div className="flex-1 min-h-0 max-h-[55dvh] sm:max-h-80 overflow-y-auto overscroll-contain divide-y divide-[#F0EDE6]">
-                    {notifications.length === 0 ? (
+                    {appUpdate.updateAvailable && (
+                      <div className="p-3.5 bg-[#132238] text-white space-y-2.5">
+                        <div className="flex items-start gap-2.5">
+                          <div className="w-8 h-8 rounded-xl bg-[#C89B3C]/20 border border-[#C89B3C]/50 flex items-center justify-center shrink-0 mt-0.5">
+                            <RefreshCw className={`w-4 h-4 text-[#E5BD67] ${appUpdate.applying ? 'animate-spin' : ''}`} />
+                          </div>
+                          <div className="flex-1 min-w-0 space-y-0.5 text-xs">
+                            <div className="font-extrabold text-[#E5BD67]">
+                              يتوفر تحديث جديد للتطبيق
+                            </div>
+                            <div className="text-[11px] text-slate-200 leading-relaxed">
+                              اضغط تحديث لتثبيت النسخة الجديدة مع الاحتفاظ بجميع بياناتك وتسجيل دخولك.
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={appUpdate.applying}
+                          onClick={() => {
+                            setNotifOpen(false);
+                            void applyAppUpdate();
+                          }}
+                          className="w-full py-2 rounded-lg bg-[#C89B3C] hover:bg-[#b88d32] text-[#132238] text-xs font-extrabold disabled:opacity-70 cursor-pointer flex items-center justify-center gap-1.5"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${appUpdate.applying ? 'animate-spin' : ''}`} />
+                          <span>{appUpdate.applying ? 'جاري تثبيت التحديث...' : 'تحديث الآن'}</span>
+                        </button>
+                      </div>
+                    )}
+                    {notifications.length === 0 && !appUpdate.updateAvailable ? (
                       <div className="py-8 px-4 text-center space-y-2">
                         <div className="w-10 h-10 mx-auto rounded-xl bg-[#FAF8F3] border border-[#E5E1D8] flex items-center justify-center text-slate-400">
                           <Bell className="w-4 h-4" />
@@ -2261,6 +2367,8 @@ export default function App() {
             <SystemSettingsView
               systemSettings={systemSettings}
               onSettingsUpdated={async (next) => {
+                setActiveBazaarName(next.system_name);
+                syncDocumentBrandingMeta(next.system_name);
                 setSystemSettings(next);
                 saveCachedSystemSettings(next);
                 setChatSettings({
@@ -2362,6 +2470,16 @@ export default function App() {
           ))}
         </div>
       )}
+
+      <AppUpdateOverlays
+        state={appUpdate}
+        systemName={systemSettings.system_name}
+        systemLogoUrl={systemSettings.system_logo_url}
+        allowDynamicIconFallback={!settingsHydrated}
+        onApply={() => void applyAppUpdate()}
+        onDismissBanner={dismissUpdateBanner}
+        onClearJustUpdated={clearJustUpdatedBanner}
+      />
     </div>
   );
 }

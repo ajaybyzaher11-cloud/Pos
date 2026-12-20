@@ -5,13 +5,42 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+function resolveAppBuildId(command: 'build' | 'serve'): string {
+  if (command !== 'build') {
+    return 'dev';
+  }
+  const sha = process.env.VERCEL_GIT_COMMIT_SHA || process.env.GITHUB_SHA || '';
+  if (sha) {
+    return `${sha.slice(0, 10)}-${Date.now().toString(36)}`;
+  }
+  return `b-${new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}`;
+}
+
+export default defineConfig(({command}) => {
+  const buildId = resolveAppBuildId(command);
+  const builtAt = new Date().toISOString();
+  let appVersion = '1.0.0';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')) as {
+      version?: string;
+    };
+    if (pkg.version && pkg.version !== '0.0.0') {
+      appVersion = pkg.version;
+    }
+  } catch {
+    // ignore
+  }
+
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(buildId),
+      __APP_VERSION__: JSON.stringify(appVersion),
+    },
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeAssets: [
           'icon.svg',
           'apple-touch-icon.png',
@@ -27,10 +56,14 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           importScripts: ['/sw-notifications.js'],
           navigateFallback: 'index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/ws/, /^\/manifest\.webmanifest$/],
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/ws/,
+            /^\/manifest\.webmanifest$/,
+            /^\/app-version\.json$/,
+          ],
           cleanupOutdatedCaches: true,
           clientsClaim: true,
-          skipWaiting: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
             {
@@ -69,7 +102,7 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /^\/api\/(system\/settings|system\/app-icon\.png|manifest\.webmanifest)|^\/manifest\.webmanifest/i,
+              urlPattern: /^\/api\/(system\/settings|system\/app-icon\.png|manifest\.webmanifest|app-version)|^\/manifest\.webmanifest|^\/app-version\.json/i,
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'app-branding-live-v2',
@@ -99,6 +132,24 @@ export default defineConfig(() => {
           enabled: true,
         },
       }),
+      // Writes dist/app-version.json so installed PWAs detect updates reliably after every deploy.
+      {
+        name: 'emit-app-version-json',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) {
+            return;
+          }
+          const distDir = path.resolve(__dirname, 'dist');
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(
+              path.join(distDir, 'app-version.json'),
+              JSON.stringify({ buildId, version: appVersion, builtAt }, null, 2),
+              'utf8'
+            );
+          }
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

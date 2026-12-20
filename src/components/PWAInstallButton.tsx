@@ -4,10 +4,12 @@ import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 
 interface PWAInstallButtonProps {
   variant?: 'header' | 'sidebar';
+  systemName?: string;
 }
 
-export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'header' }) => {
+export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'header', systemName }) => {
   const { canInstall, isIOS, showIOSGuide, setShowIOSGuide, promptInstall } = usePWAInstall();
+  const displayName = systemName?.trim() || 'التطبيق';
 
   if (!canInstall) return null;
 
@@ -31,7 +33,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
         <div className="fixed inset-0 z-[70] bg-black/50 flex items-end sm:items-center justify-center p-4">
           <div className="bg-white border border-[#E5E1D8] rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-[#132238]">تثبيت بازار كليوباترا على الآيفون</h3>
+              <h3 className="text-sm font-bold text-[#132238]">تثبيت {displayName} على الآيفون</h3>
               <button
                 type="button"
                 onClick={() => setShowIOSGuide(false)}

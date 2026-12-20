@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { formatDateTime, formatMoney } from '../api.ts';
 import type { Invoice } from '../types.ts';
-import { getActiveBazaarName, getActiveInvoiceColors, hasArabicText } from './branding.ts';
+import { getActiveBazaarName, getActiveInvoiceColors, getBrandFileSlug, hasArabicText } from './branding.ts';
 import { executeSmartPrint } from './printSheet.ts';
 
 export interface SalesInvoicePrintOptions {
@@ -652,7 +652,7 @@ export async function downloadSalesInvoicePdf(
     pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 0, 210, 297, undefined, 'FAST');
   });
 
-  pdf.save(`invoice-${invoice.invoice_number}.pdf`);
+  pdf.save(`${getBrandFileSlug(bazaarName)}-invoice-${invoice.invoice_number}.pdf`);
 }
 
 function buildSalesInvoiceBody(invoice: Invoice, options?: SalesInvoicePrintOptions): string {

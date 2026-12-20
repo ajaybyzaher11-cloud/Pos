@@ -2813,10 +2813,35 @@ export function createExpressApp(): express.Express {
         }
       }
 
-      broadcastSync(['system_settings', 'chat_settings', 'chat']);
+      broadcastSync(['system_settings', 'chat_settings', 'chat', 'reports', 'invoices']);
       res.json(await getSystemSettings());
     })
   );
+
+  app.get('/api/app-version', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    try {
+      const versionFile = path.resolve(process.cwd(), 'dist', 'app-version.json');
+      if (fs.existsSync(versionFile)) {
+        const raw = fs.readFileSync(versionFile, 'utf8');
+        const parsed = JSON.parse(raw) as { buildId?: string; version?: string; builtAt?: string };
+        res.json({
+          buildId: typeof parsed.buildId === 'string' && parsed.buildId ? parsed.buildId : 'dev',
+          version: typeof parsed.version === 'string' && parsed.version ? parsed.version : '1.0.0',
+          builtAt: parsed.builtAt ?? null,
+        });
+        return;
+      }
+    } catch {
+      // fall through to default dev payload
+    }
+    res.json({
+      buildId: 'dev',
+      version: '1.0.0',
+      builtAt: null,
+    });
+  });
 
   const sendDynamicManifest = asyncHandler(async (_req: Request, res: Response) => {
     let sys: SystemSettings = {

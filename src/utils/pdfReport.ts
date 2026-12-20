@@ -7,7 +7,7 @@ import type {
   SuperAdminInvoiceCommission,
   SuperAdminProfitSummary,
 } from '../types.ts';
-import { getActiveBazaarName, getActiveInvoiceColors } from './branding.ts';
+import { getActiveBazaarName, getActiveInvoiceColors, getBrandFileSlug } from './branding.ts';
 
 interface ComputedRow extends SuperAdminCurrencyBreakdown {
   effective_rate: number | null;
@@ -147,9 +147,10 @@ export async function downloadSuperAdminPdfReport(options: {
   draftRates: Record<string, string>;
   ownerName: string;
   sellerFilterName?: string;
+  bazaarName?: string | null;
   invoiceSortOrder?: 'asc' | 'desc';
 }) {
-  const { summary, draftRates, ownerName, sellerFilterName, invoiceSortOrder = 'asc' } = options;
+  const { summary, draftRates, ownerName, sellerFilterName, bazaarName: bazaarNameOverride, invoiceSortOrder = 'asc' } = options;
   if (typeof document !== 'undefined' && 'fonts' in document) {
     await document.fonts.ready;
   }
@@ -256,7 +257,7 @@ export async function downloadSuperAdminPdfReport(options: {
   const reportTypeLabel = summary.report_type_label || 'تقرير مالي';
   const periodValue = summary.period_value || summary.scope_label;
 
-  const bazaarName = getActiveBazaarName();
+  const bazaarName = getActiveBazaarName(bazaarNameOverride);
   // --- Header Banner (التقرير المالي + نوع الفترة المختارة + اسم البائع إن وُجد) ---
   drawRect(MARGIN, y, CONTENT_W, 128, colors.primary);
   drawRect(MARGIN, y + 122, CONTENT_W, 6, colors.accent);
@@ -930,10 +931,11 @@ export async function downloadSuperAdminPdfReport(options: {
     periodSlug === 'range' && summary.from_date && summary.to_date
       ? `${summary.from_date}_to_${summary.to_date}`
       : (summary.period_value || new Date().toISOString().slice(0, 10)).replace(/[^a-zA-Z0-9_-]/g, '');
+  const brandSlug = getBrandFileSlug(bazaarName);
   const filename =
     periodSlug === 'total'
-      ? 'bazaar-total-report.pdf'
-      : `bazaar-${periodSlug}-${safeVal}.pdf`;
+      ? `${brandSlug}-total-report.pdf`
+      : `${brandSlug}-${periodSlug}-${safeVal}.pdf`;
   pdf.save(filename);
 }
 
@@ -941,9 +943,10 @@ export async function downloadAdminCommissionPdfReport(options: {
   report: import('../types.ts').DailyCommissionReport;
   ownerName: string;
   sellerFilterName?: string;
+  bazaarName?: string | null;
   invoiceSortOrder?: 'asc' | 'desc';
 }) {
-  const { report, ownerName, sellerFilterName, invoiceSortOrder = 'asc' } = options;
+  const { report, ownerName, sellerFilterName, bazaarName: bazaarNameOverride, invoiceSortOrder = 'asc' } = options;
   if (typeof document !== 'undefined' && 'fonts' in document) {
     await document.fonts.ready;
   }
@@ -1049,7 +1052,7 @@ export async function downloadAdminCommissionPdfReport(options: {
     y += 54;
   };
 
-  const bazaarName = getActiveBazaarName();
+  const bazaarName = getActiveBazaarName(bazaarNameOverride);
   const periodLabel = report.period_label || report.date;
 
   drawRect(MARGIN, y, CONTENT_W, 128, colors.primary);
@@ -1234,5 +1237,5 @@ export async function downloadAdminCommissionPdfReport(options: {
   });
 
   const safeVal = periodLabel.replace(/[^\w\u0600-\u06FF-]+/g, '-');
-  pdf.save(`bazaar-report-${safeVal}.pdf`);
+  pdf.save(`${getBrandFileSlug(bazaarName)}-report-${safeVal}.pdf`);
 }

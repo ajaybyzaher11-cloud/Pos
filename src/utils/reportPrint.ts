@@ -146,9 +146,10 @@ export async function printSuperAdminReport(options: {
   draftRates: Record<string, string>;
   ownerName: string;
   sellerFilterName?: string;
+  bazaarName?: string | null;
   invoiceSortOrder?: 'asc' | 'desc';
 }): Promise<void> {
-  const { summary, draftRates, ownerName, sellerFilterName, invoiceSortOrder = 'asc' } = options;
+  const { summary, draftRates, ownerName, sellerFilterName, bazaarName: bazaarNameOverride, invoiceSortOrder = 'asc' } = options;
   const live = computeLiveSummary(summary, draftRates);
 
   const sortedInvoiceCommissions = [...live.invoiceCommissions].sort((a, b) =>
@@ -541,7 +542,7 @@ export async function printSuperAdminReport(options: {
           </tbody>
         </table>`;
 
-  const bazaarName = getActiveBazaarName();
+  const bazaarName = getActiveBazaarName(bazaarNameOverride);
   const safeBazaar = `<bdi>${escapeHtml(bazaarName)}</bdi>`;
   const htmlBody = `
     <div class="header">
@@ -604,6 +605,7 @@ export async function printSuperAdminReport(options: {
         draftRates,
         ownerName,
         sellerFilterName,
+        bazaarName,
         invoiceSortOrder,
       }),
   });
@@ -613,9 +615,10 @@ export async function printAdminCommissionReport(options: {
   report: DailyCommissionReport;
   ownerName: string;
   sellerFilterName?: string;
+  bazaarName?: string | null;
   invoiceSortOrder?: 'asc' | 'desc';
 }): Promise<void> {
-  const { report, ownerName, sellerFilterName, invoiceSortOrder = 'asc' } = options;
+  const { report, ownerName, sellerFilterName, bazaarName: bazaarNameOverride, invoiceSortOrder = 'asc' } = options;
 
   const sortedInvoices = [...report.invoices].sort((a, b) =>
     invoiceSortOrder === 'asc'
@@ -644,7 +647,7 @@ export async function printAdminCommissionReport(options: {
   const periodLabel = report.period_label || report.date;
   const totalPieces = report.sellers.reduce((acc, s) => acc + s.items_sold, 0);
 
-  const bazaarName = getActiveBazaarName();
+  const bazaarName = getActiveBazaarName(bazaarNameOverride);
   const safeBazaar = `<bdi>${escapeHtml(bazaarName)}</bdi>`;
   const htmlBody = `
     <div class="header">
@@ -858,6 +861,7 @@ export async function printAdminCommissionReport(options: {
         report,
         ownerName,
         sellerFilterName,
+        bazaarName,
         invoiceSortOrder,
       }),
   });

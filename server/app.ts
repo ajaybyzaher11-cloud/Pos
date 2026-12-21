@@ -452,6 +452,7 @@ async function dispatchWebPush(
           {
             TTL: 86400,
             urgency: 'high',
+            timeout: 5500,
             vapidDetails: {
               subject: VAPID_SUBJECT,
               publicKey: vapid.publicKey,
@@ -499,7 +500,7 @@ async function sendNotification(
       console.error('[web-push] dispatch failed:', err instanceof Error ? err.message : err);
       return { sent: 0, total: 0, errors: [] };
     }),
-    new Promise<void>((resolve) => setTimeout(resolve, 6500)),
+    new Promise<void>((resolve) => setTimeout(resolve, 7500)),
   ]);
 }
 

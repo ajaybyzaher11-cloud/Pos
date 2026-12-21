@@ -1,5 +1,6 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
@@ -49,12 +50,11 @@ export default defineConfig(({command}) => {
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
           'offline.html',
-          'sw-notifications.js',
         ],
         manifest: false,
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          importScripts: ['/sw-notifications.js'],
+          globIgnores: ['sw-notifications.js'],
           navigateFallback: 'index.html',
           navigateFallbackDenylist: [
             /^\/api\//,
@@ -63,6 +63,7 @@ export default defineConfig(({command}) => {
             /^\/app-version\.json/,
           ],
           cleanupOutdatedCaches: true,
+          skipWaiting: true,
           clientsClaim: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
@@ -136,6 +137,35 @@ export default defineConfig(({command}) => {
           enabled: true,
         },
       }),
+      // Prepends push/notification listeners synchronously at byte 0 of dist/sw.js
+      // so Chromium/Android always registers 'push', 'notificationclick', and
+      // 'pushsubscriptionchange' on cold wake instead of inside Workbox's async AMD define().
+      {
+        name: 'inline-sw-notifications-top-level',
+        apply: 'build',
+        closeBundle: {
+          order: 'post',
+          handler(error?: Error): void {
+            if (error) {
+              return;
+            }
+            const swPath = path.resolve(__dirname, 'dist', 'sw.js');
+            const notifPath = path.resolve(__dirname, 'public', 'sw-notifications.js');
+            if (!fs.existsSync(swPath) || !fs.existsSync(notifPath)) {
+              return;
+            }
+            const swCode = fs.readFileSync(swPath, 'utf8');
+            const notifCode = fs.readFileSync(notifPath, 'utf8');
+            const rev = crypto.createHash('sha256').update(notifCode).digest('hex').slice(0, 12);
+            const marker = '/* push-sw-rev:';
+            if (swCode.startsWith(marker)) {
+              return;
+            }
+            const combined = `/* push-sw-rev:${rev} */\n(function(){\n${notifCode}\n})();\n${swCode}`;
+            fs.writeFileSync(swPath, combined, 'utf8');
+          },
+        },
+      },
       // Writes dist/app-version.json so installed PWAs detect updates reliably after every deploy.
       {
         name: 'emit-app-version-json',

@@ -127,7 +127,7 @@ async function getReadyRegistration(timeoutMs = 12000): Promise<ServiceWorkerReg
       (await navigator.serviceWorker.getRegistration('/')) ?? (await navigator.serviceWorker.getRegistration());
     if (!existing) {
       try {
-        existing = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+        existing = await navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
       } catch {
         // ignore if /sw.js is unavailable in dev/sandbox
       }

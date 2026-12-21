@@ -159,10 +159,16 @@ self.addEventListener('push', (event) => {
     const now = Date.now();
     pruneRecentPushTags(now);
 
+    const withFastTimeout = (promise, ms, fallback) =>
+      Promise.race([
+        promise.catch(() => fallback),
+        new Promise((resolve) => setTimeout(() => resolve(fallback), ms)),
+      ]);
+
     const [icon, badge, openNotifs] = await Promise.all([
-      getCachedAssetOrFallback(payload.icon, '/pwa-192x192.png'),
-      resolveFastNotificationBadge(payload.badge, hasCustomIcon, hasCustomBadge),
-      self.registration.getNotifications({ tag: notifTag }).catch(() => []),
+      withFastTimeout(getCachedAssetOrFallback(payload.icon, '/pwa-192x192.png'), 1200, '/pwa-192x192.png'),
+      withFastTimeout(resolveFastNotificationBadge(payload.badge, hasCustomIcon, hasCustomBadge), 1200, '/notif-badge.png'),
+      withFastTimeout(self.registration.getNotifications({ tag: notifTag }), 1200, []),
     ]);
 
     const duplicateShown =
@@ -241,6 +247,7 @@ self.addEventListener('pushsubscriptionchange', (event) => {
         if (!json.endpoint || !json.keys || !json.keys.p256dh || !json.keys.auth) return;
         await fetch('/api/push/rotate', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             oldEndpoint,

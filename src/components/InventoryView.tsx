@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
+  Camera,
   Check,
   ClipboardList,
   Edit3,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, formatDateTime, formatMoney } from '../api.ts';
 import { BarcodePrintModal, BarcodeSvg } from './BarcodeLabel.tsx';
+import { BarcodeScannerModal } from './BarcodeScannerModal.tsx';
 import { SmartNumberInput } from './SmartNumberInput.tsx';
 import type {
   BestSellersPeriod,
@@ -47,6 +49,11 @@ interface InventoryViewProps {
 
 type VarianceFilter = 'all' | 'matched' | 'shortage' | 'surplus' | 'uncounted';
 type StocktakingSort = 'default' | 'most_sold' | 'lowest_stock' | 'most_damaged' | 'most_returned';
+
+function isCode128Printable(val: string | null | undefined): boolean {
+  const clean = (val ?? '').trim();
+  return clean.length > 0 && /^[\x20-\x7E]{1,48}$/.test(clean);
+}
 
 export const InventoryView: React.FC<InventoryViewProps> = ({
   user,
@@ -82,9 +89,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [categoryError, setCategoryError] = useState<string | null>(null);
   const [deletingCategoryId, setDeletingCategoryId] = useState<number | null>(null);
 
-  // Barcode printing state
+  // Barcode printing & scanning state
   const [barcodePrintProduct, setBarcodePrintProduct] = useState<(ProductAdmin | ProductSeller) | null>(null);
   const [justCreatedProduct, setJustCreatedProduct] = useState<ProductAdmin | null>(null);
+  const [justCreatedIsCustom, setJustCreatedIsCustom] = useState(false);
+  const [scannerMode, setScannerMode] = useState<'toolbar' | 'form' | null>(null);
+  const [scanNotice, setScanNotice] = useState<string | null>(null);
 
   // Best Sellers state
   const [bestPeriod, setBestPeriod] = useState<BestSellersPeriod>('all');
@@ -101,6 +111,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   // Form state (Admin only)
   const [name, setName] = useState('');
   const [sku, setSku] = useState('');
+  const [barcodeInput, setBarcodeInput] = useState('');
   const [category, setCategory] = useState('عام');
   const [stockQuantity, setStockQuantity] = useState('');
   const [lowStockAlert, setLowStockAlert] = useState('5');
@@ -252,23 +263,56 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     return { matchPct: `${pct}%`, netDiff, countedCount: counted.length };
   }, [stocktaking]);
 
-  const openAddModal = () => {
-    setEditingProduct(null);
-    setName('');
-    setSku(nextProductSku);
-    setCategory(categoryFilter !== 'ALL' ? categoryFilter : 'عام');
-    setStockQuantity('0');
-    setLowStockAlert('5');
-    setWholesalePrice('0');
-    setMinSellingPrice('0');
-    setError(null);
-    setModalOpen(true);
-  };
+  const findProductByCode = useCallback(
+    (raw: string): ProductAdmin | null => {
+      const clean = raw.trim().toLowerCase();
+      if (!clean) return null;
+      const found = products.find((p) => {
+        const b = p.barcode?.trim().toLowerCase();
+        const s = p.sku?.trim().toLowerCase();
+        return (b && b === clean) || (s && s === clean);
+      });
+      if (!found || !('wholesale_price' in found)) return null;
+      return found;
+    },
+    [products]
+  );
 
-  const openEditModal = (p: ProductAdmin) => {
+  const duplicateBarcodeProduct = useMemo(() => {
+    const clean = barcodeInput.trim().toLowerCase();
+    if (!clean) return null;
+    const found = products.find((p) => {
+      if (editingProduct && p.id === editingProduct.id) return false;
+      const b = p.barcode?.trim().toLowerCase();
+      const s = p.sku?.trim().toLowerCase();
+      return (b && b === clean) || (s && s === clean);
+    });
+    if (!found || !('wholesale_price' in found)) return null;
+    return found;
+  }, [barcodeInput, products, editingProduct]);
+
+  const openAddModal = useCallback(
+    (prefillBarcode = '') => {
+      setEditingProduct(null);
+      setName('');
+      setSku(nextProductSku);
+      setBarcodeInput(prefillBarcode.trim());
+      setCategory(categoryFilter !== 'ALL' ? categoryFilter : 'عام');
+      setStockQuantity('0');
+      setLowStockAlert('5');
+      setWholesalePrice('0');
+      setMinSellingPrice('0');
+      setError(null);
+      setModalOpen(true);
+    },
+    [nextProductSku, categoryFilter]
+  );
+
+  const openEditModal = useCallback((p: ProductAdmin) => {
     setEditingProduct(p);
     setName(p.name);
     setSku(p.sku ?? `CB-${String(p.id).padStart(4, '0')}`);
+    setBarcodeInput(p.barcode ?? '');
     setCategory((p.category || 'عام').trim() || 'عام');
     setStockQuantity(String(p.stock_quantity));
     setLowStockAlert(String(p.low_stock_alert));
@@ -276,7 +320,86 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setMinSellingPrice(String(p.min_selling_price));
     setError(null);
     setModalOpen(true);
-  };
+  }, []);
+
+  const handleInventoryScan = useCallback(
+    (rawCode: string) => {
+      const clean = rawCode.trim();
+      if (!clean) return;
+      if (scannerMode === 'form') {
+        setBarcodeInput(clean);
+        setError(null);
+        setScannerMode(null);
+        return;
+      }
+      const matched = findProductByCode(clean);
+      setScannerMode(null);
+      if (matched) {
+        setScanNotice(`تم فتح بيانات الصنف المسجل: ${matched.name}`);
+        openEditModal(matched);
+      } else {
+        setScanNotice(`تم التقاط رمز جديد (${clean}) — أكمل بيانات الصنف لحفظه.`);
+        openAddModal(clean);
+      }
+    },
+    [scannerMode, findProductByCode, openEditModal, openAddModal]
+  );
+
+  // Global USB/Bluetooth hardware barcode scanner listener for Admin inventory screen
+  const wedgeBufferRef = useRef<{ value: string; lastTime: number }>({ value: '', lastTime: 0 });
+  useEffect(() => {
+    if (!isAdmin || modalOpen || scannerMode || categoryModalOpen || damageProduct || barcodePrintProduct) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+      const now = Date.now();
+      if (now - wedgeBufferRef.current.lastTime > 120) {
+        wedgeBufferRef.current.value = '';
+      }
+      wedgeBufferRef.current.lastTime = now;
+
+      if (e.key === 'Enter') {
+        const scanned = wedgeBufferRef.current.value.trim();
+        wedgeBufferRef.current.value = '';
+        if (scanned.length >= 4) {
+          e.preventDefault();
+          const matched = findProductByCode(scanned);
+          if (matched) {
+            setScanNotice(`تم فتح بيانات الصنف المسجل: ${matched.name}`);
+            openEditModal(matched);
+          } else {
+            setScanNotice(`تم التقاط رمز جديد (${scanned}) — أكمل بيانات الصنف لحفظه.`);
+            openAddModal(scanned);
+          }
+        }
+        return;
+      }
+
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        wedgeBufferRef.current.value += e.key;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    isAdmin,
+    modalOpen,
+    scannerMode,
+    categoryModalOpen,
+    damageProduct,
+    barcodePrintProduct,
+    findProductByCode,
+    openEditModal,
+    openAddModal,
+  ]);
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -286,6 +409,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       const payload = {
         name: name.trim(),
         category: category.trim() || 'عام',
+        barcode: barcodeInput.trim(),
         stock_quantity: Number(stockQuantity === '' ? 0 : stockQuantity),
         low_stock_alert: Number(lowStockAlert === '' ? 5 : lowStockAlert),
         wholesale_price: Number(wholesalePrice === '' ? 0 : wholesalePrice),
@@ -297,14 +421,16 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           body: JSON.stringify(payload),
         });
       } else {
-        const res = await apiFetch<{ product: ProductAdmin }>('/api/products', {
+        const res = await apiFetch<{ product: ProductAdmin; barcode_is_custom?: boolean }>('/api/products', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
         if (res.product) {
           setJustCreatedProduct(res.product);
+          setJustCreatedIsCustom(Boolean(res.barcode_is_custom));
         }
       }
+      setScanNotice(null);
       setModalOpen(false);
       await onRefresh();
     } catch (err) {
@@ -476,7 +602,18 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={openAddModal}
+              onClick={() => {
+                setScanNotice(null);
+                setScannerMode('toolbar');
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#C89B3C] hover:bg-[#b88d32] text-[#132238] text-xs font-bold rounded-lg cursor-pointer"
+            >
+              <Camera className="w-4 h-4" />
+              مسح باركود / QR
+            </button>
+            <button
+              type="button"
+              onClick={() => openAddModal()}
               className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#132238] hover:bg-[#1C3150] text-white text-xs font-bold rounded-lg cursor-pointer"
             >
               <Plus className="w-4 h-4" />
@@ -492,22 +629,36 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
       {justCreatedProduct && (
         <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 text-xs text-emerald-900">
+          <div className="flex items-center gap-2.5 text-xs text-emerald-900 min-w-0">
             <QrCode className="w-4 h-4 text-emerald-700 shrink-0" />
-            <span>
-              تمت إضافة <strong>{justCreatedProduct.name}</strong> وتوليد باركود تلقائي:{' '}
-              <span className="font-mono-num font-bold">{justCreatedProduct.barcode}</span>
+            <span className="break-words">
+              {justCreatedIsCustom ? (
+                <>
+                  تمت إضافة <strong>{justCreatedProduct.name}</strong> وحفظ رمز المنتج كما هو:{' '}
+                  <span className="font-mono-num font-bold break-all" dir="ltr">
+                    {justCreatedProduct.barcode}
+                  </span>{' '}
+                  — جاهز للمسح والبيع مباشرة دون الحاجة لإنشاء باركود جديد.
+                </>
+              ) : (
+                <>
+                  تمت إضافة <strong>{justCreatedProduct.name}</strong> وتوليد باركود تلقائي:{' '}
+                  <span className="font-mono-num font-bold">{justCreatedProduct.barcode}</span>
+                </>
+              )}
             </span>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setBarcodePrintProduct(justCreatedProduct)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#132238] text-white text-xs font-bold rounded-lg cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              طباعة الباركود
-            </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {isCode128Printable(justCreatedProduct.barcode) && (
+              <button
+                type="button"
+                onClick={() => setBarcodePrintProduct(justCreatedProduct)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#132238] text-white text-xs font-bold rounded-lg cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                طباعة الباركود
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setJustCreatedProduct(null)}
@@ -618,7 +769,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         <td className="py-3 px-4 font-mono-num text-slate-500">
                           <div>{p.sku || '—'}</div>
                           {p.barcode && (
-                            <div className="text-[11px] text-slate-400">{p.barcode}</div>
+                            <div
+                              className="text-[11px] text-slate-400 max-w-[180px] truncate"
+                              dir="ltr"
+                              title={p.barcode}
+                            >
+                              {p.barcode}
+                            </div>
                           )}
                         </td>
                         <td className="py-3 px-4 font-semibold text-[#132238]">{p.name}</td>
@@ -697,7 +854,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         <div className="font-bold text-[#132238] text-sm">{p.name}</div>
                         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-0.5">
                           <span className="font-mono-num">{p.sku || '—'}</span>
-                          {p.barcode && <span className="font-mono-num text-[11px]">{p.barcode}</span>}
+                          {p.barcode && (
+                            <span
+                              className="font-mono-num text-[11px] max-w-[160px] truncate"
+                              dir="ltr"
+                              title={p.barcode}
+                            >
+                              {p.barcode}
+                            </span>
+                          )}
                           <span>·</span>
                           <span className="px-1.5 py-0.5 rounded bg-[#FAF8F3] border border-[#E5E1D8] text-[#132238] font-medium">
                             {p.category || 'عام'}
@@ -1136,6 +1301,20 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-lg">{error}</div>
               )}
 
+              {scanNotice && (
+                <div className="p-2.5 bg-amber-50 border border-amber-200 text-amber-900 text-xs rounded-lg flex items-center justify-between gap-2">
+                  <span>{scanNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setScanNotice(null)}
+                    className="text-amber-700 hover:text-amber-950 p-0.5 cursor-pointer shrink-0"
+                    aria-label="إغلاق"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-semibold text-[#132238] mb-1">اسم الصنف</label>
@@ -1179,23 +1358,93 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   </select>
                 </div>
 
-                {editingProduct?.barcode && (
-                  <div className="sm:col-span-2 bg-[#FAF8F3] border border-[#E5E1D8] rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <div className="text-[11px] text-slate-500">باركود الصنف التلقائي</div>
-                      <div className="font-mono-num text-xs font-bold text-[#132238]">{editingProduct.barcode}</div>
-                    </div>
-                    <div className="w-32 bg-white px-2 py-1 rounded border border-[#E5E1D8]">
-                      <BarcodeSvg value={editingProduct.barcode} height={34} className="w-full h-auto" />
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-[#132238] mb-1">
+                    باركود أو رمز QR للمنتج (اختياري)
+                  </label>
+                  <div className="flex flex-wrap sm:flex-nowrap items-stretch gap-2">
+                    <div className="relative flex-1 min-w-0">
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={barcodeInput}
+                        onChange={(e) => {
+                          setBarcodeInput(e.target.value);
+                          setError(null);
+                        }}
+                        placeholder="امسح الباركود أو رمز QR أو اتركه فارغاً للتوليد التلقائي"
+                        className="w-full pl-9 pr-3 py-2.5 border border-[#D8D3C8] rounded-lg text-base sm:text-sm font-mono-num focus:outline-none focus:border-[#132238]"
+                      />
+                      {barcodeInput && (
+                        <button
+                          type="button"
+                          onClick={() => setBarcodeInput('')}
+                          className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-0.5 cursor-pointer"
+                          title="مسح القيمة"
+                          aria-label="مسح القيمة"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                     <button
                       type="button"
-                      onClick={() => setBarcodePrintProduct(editingProduct)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#132238] text-white text-xs font-bold rounded-lg cursor-pointer"
+                      onClick={() => setScannerMode('form')}
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-[#C89B3C] hover:bg-[#b88d32] text-[#132238] text-xs font-bold rounded-lg cursor-pointer shrink-0"
                     >
-                      <Printer className="w-3.5 h-3.5" />
-                      طباعة
+                      <Camera className="w-4 h-4" />
+                      مسح بالكاميرا
                     </button>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    إذا كان المنتج يحمل باركود أو رمز QR مطبوعاً، امسحه هنا ليُحفظ كما هو دون الحاجة لإنشاء باركود جديد. وإذا تركته فارغاً سيولّد النظام باركود تلقائياً.
+                  </p>
+                  {duplicateBarcodeProduct && (
+                    <div className="mt-2 p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        هذا الرمز مسجل بالفعل لصنف: <strong>{duplicateBarcodeProduct.name}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(duplicateBarcodeProduct)}
+                        className="px-2.5 py-1 bg-red-700 hover:bg-red-800 text-white text-[11px] font-bold rounded-md cursor-pointer shrink-0"
+                      >
+                        فتح الصنف المسجل
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {editingProduct?.barcode && (
+                  <div className="sm:col-span-2 bg-[#FAF8F3] border border-[#E5E1D8] rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-slate-500">
+                        {isCode128Printable(editingProduct.barcode) ? 'الباركود الحالي للصنف' : 'رمز QR المحفوظ للصنف'}
+                      </div>
+                      <div className="font-mono-num text-xs font-bold text-[#132238] break-all" dir="ltr">
+                        {editingProduct.barcode}
+                      </div>
+                    </div>
+                    {isCode128Printable(editingProduct.barcode) ? (
+                      <>
+                        <div className="w-32 bg-white px-2 py-1 rounded border border-[#E5E1D8] shrink-0">
+                          <BarcodeSvg value={editingProduct.barcode} height={34} className="w-full h-auto" />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setBarcodePrintProduct(editingProduct)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#132238] text-white text-xs font-bold rounded-lg cursor-pointer shrink-0"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          طباعة
+                        </button>
+                      </>
+                    ) : (
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-white border border-[#E5E1D8] rounded-lg text-[11px] font-bold text-[#132238] shrink-0">
+                        <QrCode className="w-4 h-4 text-[#C89B3C]" />
+                        <span>رمز QR مخصص</span>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1684,6 +1933,19 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       <BarcodePrintModal
         product={barcodePrintProduct}
         onClose={() => setBarcodePrintProduct(null)}
+      />
+
+      {/* Camera Barcode & QR Scanner Modal */}
+      <BarcodeScannerModal
+        open={scannerMode !== null}
+        title={scannerMode === 'form' ? 'مسح باركود أو رمز QR للمنتج' : 'البحث أو إضافة صنف بالمسح'}
+        description={
+          scannerMode === 'form'
+            ? 'وجّه الكاميرا نحو الباركود أو رمز QR المطبوع على المنتج لإدخاله في خانة الصنف.'
+            : 'وجّه الكاميرا نحو الباركود أو رمز QR لفتح الصنف المسجل أو إضافته كصنف جديد.'
+        }
+        onScanCode={handleInventoryScan}
+        onClose={() => setScannerMode(null)}
       />
     </div>
   );

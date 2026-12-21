@@ -1143,6 +1143,7 @@ export function createExpressApp(): express.Express {
       const lowStockAlert = Number(req.body?.low_stock_alert ?? 5);
       const wholesalePrice = Number(req.body?.wholesale_price ?? 0);
       const minSellingPrice = Number(req.body?.min_selling_price ?? 0);
+      const rawBarcode = req.body?.barcode !== undefined ? String(req.body.barcode ?? '').trim() : '';
 
       if (!name || Number.isNaN(stockQty) || stockQty < 0 || Number.isNaN(lowStockAlert) || lowStockAlert < 0) {
         res.status(400).json({ error: 'بيانات الصنف أو الكمية غير صالحة' });
@@ -1151,6 +1152,27 @@ export function createExpressApp(): express.Express {
       if (Number.isNaN(wholesalePrice) || wholesalePrice < 0 || Number.isNaN(minSellingPrice) || minSellingPrice < 0) {
         res.status(400).json({ error: 'سعر الجملة والحد الأدنى للبيع يجب أن يكونا أرقاماً صالحة' });
         return;
+      }
+      if (rawBarcode.length > 255) {
+        res.status(400).json({ error: 'قيمة الباركود أو رمز QR طويلة جداً (الحد الأقصى 255 حرفاً)' });
+        return;
+      }
+
+      if (rawBarcode) {
+        const dup = await dbGet<{ id: number; name: string }>(
+          `SELECT id, name FROM products
+           WHERE LOWER(TRIM(COALESCE(barcode, ''))) = LOWER(?)
+              OR LOWER(TRIM(COALESCE(sku, ''))) = LOWER(?)
+           LIMIT 1`,
+          [rawBarcode, rawBarcode]
+        );
+        if (dup) {
+          res.status(409).json({
+            error: `هذا الباركود أو رمز QR مسجل بالفعل للصنف "${dup.name}"`,
+            duplicate_product_id: dup.id,
+          });
+          return;
+        }
       }
 
       const now = new Date().toISOString();
@@ -1165,8 +1187,8 @@ export function createExpressApp(): express.Express {
           [name, category, Math.floor(stockQty), Math.floor(lowStockAlert), wholesalePrice, minSellingPrice, now, now]
         );
         const autoSku = generateProductSku(newId);
-        const autoBarcode = generateProductBarcode(newId);
-        await tx.run('UPDATE products SET sku = ?, barcode = ? WHERE id = ?', [autoSku, autoBarcode, newId]);
+        const resolvedBarcode = rawBarcode || generateProductBarcode(newId);
+        await tx.run('UPDATE products SET sku = ?, barcode = ? WHERE id = ?', [autoSku, resolvedBarcode, newId]);
         return newId;
       });
 
@@ -1186,7 +1208,7 @@ export function createExpressApp(): express.Express {
 
       broadcastSync(['products', 'categories', 'stocktaking', 'dashboard']);
       const created = await dbGet('SELECT * FROM products WHERE id = ?', [productId]);
-      res.status(201).json({ product: created });
+      res.status(201).json({ product: created, barcode_is_custom: Boolean(rawBarcode) });
     })
   );
 
@@ -1220,7 +1242,36 @@ export function createExpressApp(): express.Express {
             ? existing.category
             : 'عام';
       const sku = existing.sku && existing.sku.trim() ? existing.sku : generateProductSku(productId);
-      const barcode = existing.barcode && existing.barcode.trim() ? existing.barcode : generateProductBarcode(productId);
+
+      let barcode = existing.barcode && existing.barcode.trim() ? existing.barcode : generateProductBarcode(productId);
+      if (req.body?.barcode !== undefined) {
+        const nextBarcode = String(req.body.barcode ?? '').trim();
+        if (nextBarcode.length > 255) {
+          res.status(400).json({ error: 'قيمة الباركود أو رمز QR طويلة جداً (الحد الأقصى 255 حرفاً)' });
+          return;
+        }
+        if (nextBarcode) {
+          const dup = await dbGet<{ id: number; name: string }>(
+            `SELECT id, name FROM products
+             WHERE id != ?
+               AND (LOWER(TRIM(COALESCE(barcode, ''))) = LOWER(?)
+                 OR LOWER(TRIM(COALESCE(sku, ''))) = LOWER(?))
+             LIMIT 1`,
+            [productId, nextBarcode, nextBarcode]
+          );
+          if (dup) {
+            res.status(409).json({
+              error: `هذا الباركود أو رمز QR مسجل بالفعل للصنف "${dup.name}"`,
+              duplicate_product_id: dup.id,
+            });
+            return;
+          }
+          barcode = nextBarcode;
+        } else {
+          barcode = generateProductBarcode(productId);
+        }
+      }
+
       const stockQty =
         req.body?.stock_quantity !== undefined
           ? Math.floor(Number(req.body.stock_quantity))

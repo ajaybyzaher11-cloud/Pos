@@ -8,16 +8,18 @@ interface BarcodeScannerModalProps {
   description?: string;
   lastMatchText?: string | null;
   lastErrorText?: string | null;
+  extraContent?: React.ReactNode;
   onScanCode: (code: string) => void;
   onClose: () => void;
 }
 
 export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   open,
-  title = 'ماسح الباركود بالكاميرا',
-  description = 'وجّه الكاميرا نحو ملصق الباركود لإضافة الصنف فوراً إلى الفاتورة بالسعر التلقائي.',
+  title = 'ماسح الباركود ورمز QR بالكاميرا',
+  description = 'وجّه الكاميرا نحو الباركود أو رمز QR الموجود على المنتج.',
   lastMatchText,
   lastErrorText,
+  extraContent,
   onScanCode,
   onClose,
 }) => {
@@ -68,7 +70,10 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       const { Html5Qrcode: Html5QrcodeClass } = await import('html5-qrcode');
       if (cancelled) return;
 
-      const instance = new Html5QrcodeClass(readerId, { verbose: false });
+      const instance = new Html5QrcodeClass(readerId, {
+        verbose: false,
+        experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+      });
       scannerRef.current = instance;
 
       const handleDecoded = (decodedText: string) => {
@@ -83,9 +88,12 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       };
 
       const config = {
-        fps: 10,
-        qrbox: { width: 250, height: 140 },
-        aspectRatio: 1.5,
+        fps: 12,
+        qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
+          const side = Math.max(165, Math.min(260, Math.floor(Math.min(viewfinderWidth, viewfinderHeight) * 0.74)));
+          return { width: side, height: side };
+        },
+        aspectRatio: 1.333,
       };
 
       try {
@@ -139,7 +147,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/60 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
+    <div className="fixed inset-0 bg-black/60 z-[70] flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
       <div className="w-full max-w-md bg-white rounded-t-2xl sm:rounded-xl border border-[#E5E1D8] overflow-hidden max-h-[92dvh] flex flex-col my-auto">
         <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 border-b border-[#E5E1D8] shrink-0">
           <div className="flex items-center gap-2">
@@ -187,6 +195,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
               <span>{lastErrorText}</span>
             </div>
           )}
+
+          {extraContent}
 
           <div className="flex justify-end pt-1">
             <button

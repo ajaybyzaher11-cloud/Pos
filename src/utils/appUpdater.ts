@@ -10,7 +10,7 @@ export interface AppUpdateState {
 }
 
 const JUST_UPDATED_STORAGE_KEY = 'cb_just_updated_to';
-const VERSION_CHECK_INTERVAL_MS = 2 * 60 * 1000;
+const VERSION_CHECK_INTERVAL_MS = 30 * 1000;
 
 export const CURRENT_APP_BUILD_ID =
   typeof __APP_BUILD_ID__ !== 'undefined' && __APP_BUILD_ID__ ? __APP_BUILD_ID__ : 'dev';
@@ -81,12 +81,33 @@ function markUpdateAvailable(targetBuildId?: string | null): void {
   });
 }
 
+async function resolveActiveRegistration(): Promise<ServiceWorkerRegistration | null> {
+  if (swRegistration) return swRegistration;
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
+  try {
+    const reg =
+      (await navigator.serviceWorker.getRegistration('/')) ??
+      (await navigator.serviceWorker.getRegistration()) ??
+      null;
+    if (reg) swRegistration = reg;
+    return reg;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchRemoteBuildId(): Promise<string | null> {
   const ts = Date.now();
   const candidates = [`/app-version.json?t=${ts}`, `/api/app-version?t=${ts}`];
   for (const url of candidates) {
     try {
-      const res = await fetch(url, { cache: 'no-store' });
+      const res = await fetch(url, {
+        cache: 'no-store',
+        headers: {
+          'Cache-Control': 'no-cache, no-store, max-age=0',
+          Pragma: 'no-cache',
+        },
+      });
       if (!res.ok) continue;
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) continue;
@@ -106,18 +127,17 @@ export async function checkForAppUpdate(): Promise<boolean> {
   if (checkInFlight) return state.updateAvailable;
   checkInFlight = true;
   try {
-    if (swRegistration) {
-      await swRegistration.update().catch(() => {});
-      if (swRegistration.waiting) {
+    const reg = await resolveActiveRegistration();
+    if (reg) {
+      await reg.update().catch(() => {});
+      if (reg.waiting && CURRENT_APP_BUILD_ID !== 'dev') {
         const remoteId = await fetchRemoteBuildId();
         if (remoteId && remoteId !== 'dev' && remoteId !== CURRENT_APP_BUILD_ID) {
           markUpdateAvailable(remoteId);
           return true;
         }
-        if (CURRENT_APP_BUILD_ID !== 'dev') {
-          markUpdateAvailable(`sw-${Date.now()}`);
-          return true;
-        }
+        markUpdateAvailable(state.targetBuildId || `sw-${CURRENT_APP_BUILD_ID}-pending`);
+        return true;
       }
     }
 
@@ -128,8 +148,8 @@ export async function checkForAppUpdate(): Promise<boolean> {
     const remoteBuildId = await fetchRemoteBuildId();
     if (remoteBuildId && remoteBuildId !== 'dev' && remoteBuildId !== CURRENT_APP_BUILD_ID) {
       markUpdateAvailable(remoteBuildId);
-      if (swRegistration) {
-        void swRegistration.update().catch(() => {});
+      if (reg) {
+        void reg.update().catch(() => {});
       }
       return true;
     }
@@ -162,19 +182,20 @@ export async function applyAppUpdate(): Promise<void> {
   }, 5500);
 
   try {
-    if (swRegistration) {
-      await swRegistration.update().catch(() => {});
+    const reg = await resolveActiveRegistration();
+    if (reg) {
+      await reg.update().catch(() => {});
 
-      const waitingWorker = swRegistration.waiting;
+      const waitingWorker = reg.waiting;
       if (waitingWorker) {
         waitingWorker.postMessage({ type: 'SKIP_WAITING' });
-      } else if (swRegistration.installing) {
+      } else if (reg.installing) {
         await new Promise<void>((resolve) => {
-          const worker = swRegistration!.installing!;
+          const worker = reg.installing!;
           const timer = window.setTimeout(resolve, 3500);
           worker.addEventListener('statechange', () => {
-            if (worker.state === 'installed' && swRegistration?.waiting) {
-              swRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+            if (worker.state === 'installed' && reg.waiting) {
+              reg.waiting.postMessage({ type: 'SKIP_WAITING' });
               window.clearTimeout(timer);
               resolve();
             } else if (worker.state === 'activated' || worker.state === 'redundant') {
@@ -190,13 +211,11 @@ export async function applyAppUpdate(): Promise<void> {
       await updateSWFn(false).catch(() => {});
     }
 
-    // If no controllerchange reload fired within a short moment (e.g., update came from CDN before SW waiting),
-    // reload directly so the browser fetches the fresh index.html and hashed bundles while keeping all saved data.
-    if (!reloading) {
-      if (!swRegistration?.waiting) {
-        window.clearTimeout(safetyTimer);
-        reloadOnce();
-      }
+    // If no controllerchange reload fired within a short moment (e.g., update detected via version JSON before SW waiting),
+    // reload directly so the browser fetches fresh assets while keeping all saved data intact.
+    if (!reloading && !swRegistration?.waiting) {
+      window.clearTimeout(safetyTimer);
+      reloadOnce();
     }
   } catch {
     window.clearTimeout(safetyTimer);
@@ -232,12 +251,39 @@ export function initAppUpdater(): void {
     });
   }
 
+  // Always schedule update polling independently of SW registration so mobile PWAs never miss a release.
+  if (navigator.onLine !== false) {
+    void checkForAppUpdate();
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+      void checkForAppUpdate();
+    }
+  });
+
+  window.addEventListener('focus', () => {
+    if (navigator.onLine !== false) {
+      void checkForAppUpdate();
+    }
+  });
+
+  window.addEventListener('online', () => {
+    void checkForAppUpdate();
+  });
+
+  window.setInterval(() => {
+    if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+      void checkForAppUpdate();
+    }
+  }, VERSION_CHECK_INTERVAL_MS);
+
   updateSWFn = registerSW({
     immediate: true,
     onNeedRefresh() {
       if (CURRENT_APP_BUILD_ID === 'dev') return;
       void fetchRemoteBuildId().then((remoteId) => {
-        markUpdateAvailable(remoteId || `sw-${Date.now()}`);
+        markUpdateAvailable(remoteId || state.targetBuildId || `sw-${CURRENT_APP_BUILD_ID}-pending`);
       });
     },
     onRegisteredSW(_swUrl, registration) {
@@ -246,29 +292,13 @@ export function initAppUpdater(): void {
 
       if (registration.waiting && CURRENT_APP_BUILD_ID !== 'dev') {
         void fetchRemoteBuildId().then((remoteId) => {
-          markUpdateAvailable(remoteId || `sw-${Date.now()}`);
+          markUpdateAvailable(remoteId || state.targetBuildId || `sw-${CURRENT_APP_BUILD_ID}-pending`);
         });
       }
 
       if (navigator.onLine !== false) {
         void checkForAppUpdate();
       }
-
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible' && navigator.onLine !== false) {
-          void checkForAppUpdate();
-        }
-      });
-
-      window.addEventListener('online', () => {
-        void checkForAppUpdate();
-      });
-
-      window.setInterval(() => {
-        if (document.visibilityState === 'visible' && navigator.onLine !== false) {
-          void checkForAppUpdate();
-        }
-      }, VERSION_CHECK_INTERVAL_MS);
     },
   });
 }

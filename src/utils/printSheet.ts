@@ -25,16 +25,48 @@ function scopePreviewStyles(rawStyles: string): string {
   return clean;
 }
 
-export function runTopLevelPrint(htmlBody: string, rawStyles: string, dir: 'rtl' | 'ltr' = 'rtl'): void {
+let activePrintCleanupTimer: number | null = null;
+
+function splitPageRulesAndBodyStyles(rawStyles: string): {
+  pageRules: string;
+  bodyStyles: string;
+} {
+  const clean = stripOuterStyleTags(rawStyles);
+  const pageRules: string[] = [];
+  const bodyStyles = clean.replace(/@page\b[^{]*\{[^}]*\}/gi, (match) => {
+    pageRules.push(match);
+    return '';
+  });
+  return {
+    pageRules: pageRules.join('\n'),
+    bodyStyles: bodyStyles.replace(/\bbody\b/g, '#cb-print-sheet'),
+  };
+}
+
+function clearExistingPrintSheet(): void {
+  if (activePrintCleanupTimer !== null) {
+    window.clearTimeout(activePrintCleanupTimer);
+    activePrintCleanupTimer = null;
+  }
+  document.body.removeAttribute('data-cb-printing');
   const existing = document.getElementById('cb-print-sheet');
   if (existing) existing.remove();
+}
+
+export function runTopLevelPrint(htmlBody: string, rawStyles: string, dir: 'rtl' | 'ltr' = 'rtl'): void {
+  if (typeof window === 'undefined' || typeof window.print !== 'function') {
+    throw new Error('الطباعة المباشرة غير مدعومة في هذا المتصفح.');
+  }
+
+  clearExistingPrintSheet();
 
   const sheet = document.createElement('div');
   sheet.id = 'cb-print-sheet';
   sheet.dir = dir;
 
+  const { pageRules, bodyStyles } = splitPageRulesAndBodyStyles(rawStyles);
   const styleEl = document.createElement('style');
-  styleEl.textContent = stripOuterStyleTags(rawStyles).replace(/\bbody\b/g, '#cb-print-sheet');
+  styleEl.textContent = `${pageRules}\n@media print {\n${bodyStyles}\n}`;
   sheet.appendChild(styleEl);
 
   const content = document.createElement('div');
@@ -42,14 +74,35 @@ export function runTopLevelPrint(htmlBody: string, rawStyles: string, dir: 'rtl'
   sheet.appendChild(content);
 
   document.body.appendChild(sheet);
+  document.body.setAttribute('data-cb-printing', 'true');
 
-  const cleanup = () => {
-    const el = document.getElementById('cb-print-sheet');
-    if (el) el.remove();
+  // Force synchronous layout so mobile browsers commit the print sheet before opening the spooler.
+  void sheet.offsetHeight;
+
+  const scheduleCleanup = (delayMs: number) => {
+    if (activePrintCleanupTimer !== null) {
+      window.clearTimeout(activePrintCleanupTimer);
+    }
+    activePrintCleanupTimer = window.setTimeout(() => {
+      activePrintCleanupTimer = null;
+      if (document.getElementById('cb-print-sheet') === sheet) {
+        sheet.remove();
+        document.body.removeAttribute('data-cb-printing');
+      }
+    }, delayMs);
   };
 
-  window.addEventListener('afterprint', cleanup, { once: true });
-  setTimeout(cleanup, 60000);
+  window.addEventListener(
+    'afterprint',
+    () => {
+      // Delay slightly so Android Chrome/WebView finishes spooling pages before removing the sheet.
+      scheduleCleanup(1500);
+    },
+    { once: true }
+  );
+
+  // Safety fallback in case a browser never emits afterprint.
+  scheduleCleanup(60000);
 
   window.focus();
   window.print();
@@ -94,32 +147,32 @@ export function showPrintPreviewOverlay(options: {
   const actions = document.createElement('div');
   actions.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:8px;';
 
+  const nativePrintBtn = document.createElement('button');
+  nativePrintBtn.type = 'button';
+  nativePrintBtn.textContent = 'طباعة عبر الطابعة';
+  nativePrintBtn.style.cssText =
+    `background:${accent};color:${onAccent};border:none;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;`;
+  nativePrintBtn.onclick = () => {
+    runTopLevelPrint(options.htmlBody, options.rawStyles, options.dir ?? 'rtl');
+  };
+  actions.appendChild(nativePrintBtn);
+
   if (options.onDownloadPdf) {
     const pdfBtn = document.createElement('button');
     pdfBtn.type = 'button';
-    pdfBtn.textContent = 'حفظ / طباعة PDF';
+    pdfBtn.textContent = 'حفظ PDF';
     pdfBtn.style.cssText =
-      `background:${accent};color:${onAccent};border:none;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;`;
+      `background:#ffffff;color:${primary};border:1px solid #E5E1D8;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;`;
     pdfBtn.onclick = () => {
       pdfBtn.disabled = true;
       pdfBtn.textContent = 'جاري التحميل...';
       void options.onDownloadPdf!().finally(() => {
         pdfBtn.disabled = false;
-        pdfBtn.textContent = 'حفظ / طباعة PDF';
+        pdfBtn.textContent = 'حفظ PDF';
       });
     };
     actions.appendChild(pdfBtn);
   }
-
-  const nativePrintBtn = document.createElement('button');
-  nativePrintBtn.type = 'button';
-  nativePrintBtn.textContent = 'طباعة المتصفح';
-  nativePrintBtn.style.cssText =
-    `background:#ffffff;color:${primary};border:1px solid #E5E1D8;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;`;
-  nativePrintBtn.onclick = () => {
-    runTopLevelPrint(options.htmlBody, options.rawStyles, options.dir ?? 'rtl');
-  };
-  actions.appendChild(nativePrintBtn);
 
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
@@ -137,8 +190,7 @@ export function showPrintPreviewOverlay(options: {
     const notice = document.createElement('div');
     notice.style.cssText =
       'background:#ECFDF5;color:#065F46;border-bottom:1px solid #A7F3D0;padding:8px 16px;font-size:12px;font-weight:600;flex-shrink:0;';
-    notice.textContent =
-      'تم تنزيل ملف PDF للطباعة بنجاح — افتحه لطباعته مباشرة من الهاتف أو اضغط "طباعة المتصفح".';
+    notice.textContent = 'تم حفظ الملف بنجاح — يمكنك أيضاً طباعته عبر الطابعة مباشرة.';
     card.appendChild(notice);
   }
 
@@ -178,23 +230,13 @@ export async function executeSmartPrint(options: {
   onDownloadPdf?: () => Promise<void>;
 }): Promise<void> {
   const docDir = options.dir ?? 'rtl';
-  if (!isMobileOrEmbedded()) {
-    try {
-      runTopLevelPrint(options.htmlBody, options.rawStyles, docDir);
-      return;
-    } catch {
-      // fall through to preview + PDF below
-    }
-  }
 
-  let autoSavedPdf = false;
-  if (options.onDownloadPdf) {
-    try {
-      await options.onDownloadPdf();
-      autoSavedPdf = true;
-    } catch {
-      autoSavedPdf = false;
-    }
+  // Always invoke the system/device printer dialog directly on Print without downloading any PDF file.
+  try {
+    runTopLevelPrint(options.htmlBody, options.rawStyles, docDir);
+    return;
+  } catch {
+    // Only fall back to preview overlay if native printer dialog throws or is unavailable.
   }
 
   showPrintPreviewOverlay({
@@ -202,7 +244,7 @@ export async function executeSmartPrint(options: {
     htmlBody: options.htmlBody,
     rawStyles: options.rawStyles,
     dir: docDir,
-    autoSavedPdf,
+    autoSavedPdf: false,
     onDownloadPdf: options.onDownloadPdf,
   });
 }

@@ -133,9 +133,6 @@ async function getReadyRegistration(): Promise<ServiceWorkerRegistration | null>
         // ignore if /sw.js is unavailable in dev/sandbox
       }
     }
-    if (existing?.waiting) {
-      existing.waiting.postMessage({ type: 'SKIP_WAITING' });
-    }
     if (existing?.active) {
       return existing;
     }

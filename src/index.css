@@ -101,20 +101,28 @@
 }
 
 @media print {
+  html,
   body {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
     background: #ffffff !important;
     margin: 0 !important;
     padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
+  body[data-cb-printing="true"] > :not(#cb-print-sheet),
   #root,
   #cb-print-preview-overlay {
     display: none !important;
   }
   #cb-print-sheet {
     display: block !important;
-    width: 100%;
-    background: #ffffff;
-    color: #132238;
+    position: static !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #132238 !important;
   }
 }
 

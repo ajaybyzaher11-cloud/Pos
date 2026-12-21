@@ -56,6 +56,7 @@ import {
 import { AppUpdateOverlays } from './components/AppUpdateOverlays.tsx';
 import {
   applyAppUpdate,
+  checkForAppUpdate,
   clearJustUpdatedBanner,
   dismissUpdateBanner,
   getAppUpdateState,
@@ -416,30 +417,40 @@ export default function App() {
 
   useEffect(() => {
     if (!appUpdate.updateAvailable || !appUpdate.targetBuildId) return;
+    if (getNotificationPermissionState() !== 'granted') return;
+    const targetId = appUpdate.targetBuildId;
     const notifiedKey = 'cb_notified_update_build_id';
     try {
-      if (localStorage.getItem(notifiedKey) === appUpdate.targetBuildId) {
+      if (localStorage.getItem(notifiedKey) === targetId) {
         return;
       }
-      localStorage.setItem(notifiedKey, appUpdate.targetBuildId);
     } catch {
       // ignore storage errors
     }
 
-    if (getNotificationPermissionState() === 'granted') {
-      const brandName = systemBrandingRef.current.systemName || systemSettings.system_name || 'التطبيق';
-      void showOsNotification(
-        {
-          id: `app-update-${appUpdate.targetBuildId}`,
-          kind: 'APP_UPDATE',
-          title: `تحديث جديد متاح — ${brandName}`,
-          message: 'اضغط هنا لتثبيت النسخة الجديدة مع الاحتفاظ بجميع بياناتك وتسجيل دخولك كما هي.',
-          created_at: new Date().toISOString(),
-        },
-        undefined,
-        systemBrandingRef.current
-      );
-    }
+    let cancelled = false;
+    const brandName = systemBrandingRef.current.systemName || systemSettings.system_name || 'التطبيق';
+    void showOsNotification(
+      {
+        id: `app-update-${targetId}`,
+        kind: 'APP_UPDATE',
+        title: `تحديث جديد متاح — ${brandName}`,
+        message: 'اضغط هنا لتثبيت النسخة الجديدة مع الاحتفاظ بجميع بياناتك وتسجيل دخولك كما هي.',
+        created_at: new Date().toISOString(),
+      },
+      undefined,
+      systemBrandingRef.current
+    ).then((shown) => {
+      if (cancelled || !shown) return;
+      try {
+        localStorage.setItem(notifiedKey, targetId);
+      } catch {
+        // ignore storage errors
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [appUpdate.updateAvailable, appUpdate.targetBuildId, systemSettings.system_name]);
 
   const getDefaultTabForUser = useCallback((u: PublicUser): TabId => {
@@ -1297,6 +1308,7 @@ export default function App() {
       setMobileMenuOpen(false);
       if (n.kind === 'APP_UPDATE') {
         restoreUpdateBanner();
+        void checkForAppUpdate();
         return;
       }
 
@@ -1967,7 +1979,11 @@ export default function App() {
             <div className="relative" ref={notifContainerRef}>
               <button
                 type="button"
-                onClick={() => setNotifOpen((o) => !o)}
+                onClick={() => {
+                  const next = !notifOpen;
+                  setNotifOpen(next);
+                  if (next) void checkForAppUpdate();
+                }}
                 className="relative p-2 rounded-lg border border-[#E5E1D8] hover:border-[#C89B3C] text-[#132238] cursor-pointer"
                 aria-label="الإشعارات"
               >

@@ -59,13 +59,17 @@ export default defineConfig(({command}) => {
           navigateFallbackDenylist: [
             /^\/api\//,
             /^\/ws/,
-            /^\/manifest\.webmanifest$/,
-            /^\/app-version\.json$/,
+            /^\/manifest\.webmanifest/,
+            /^\/app-version\.json/,
           ],
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
+            {
+              urlPattern: /\/app-version\.json|\/api\/app-version/i,
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'StaleWhileRevalidate',
@@ -102,7 +106,7 @@ export default defineConfig(({command}) => {
               },
             },
             {
-              urlPattern: /^\/api\/(system\/settings|system\/app-icon\.png|manifest\.webmanifest|app-version)|^\/manifest\.webmanifest|^\/app-version\.json/i,
+              urlPattern: /\/api\/(system\/settings|system\/app-icon\.png|manifest\.webmanifest)|\/manifest\.webmanifest/i,
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'app-branding-live-v2',

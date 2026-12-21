@@ -63,7 +63,7 @@ function getInvoicePrintStyles(isEn: boolean): string {
   const align = isEn ? 'left' : 'right';
   const colors = getActiveInvoiceColors();
   return `
-    @page { size: A4 portrait; margin: 14mm; }
+    @page { margin: 10mm; }
     * { box-sizing: border-box; }
     body {
       margin: 0;
@@ -78,6 +78,7 @@ function getInvoicePrintStyles(isEn: boolean): string {
       print-color-adjust: exact;
     }
     .receipt-wrap {
+      width: 100%;
       max-width: 180mm;
       margin: 0 auto;
     }
@@ -159,6 +160,17 @@ function getInvoicePrintStyles(isEn: boolean): string {
       text-align: center;
       font-size: 10px;
       color: #64748B;
+    }
+    @media print and (max-width: 90mm) {
+      body { font-size: 10px; line-height: 1.4; }
+      .header { flex-direction: column; align-items: stretch; padding: 10px; border-radius: 4px; }
+      .header h1 { font-size: 15px; }
+      .header .badge { text-align: center; }
+      .info-grid { grid-template-columns: 1fr; padding: 8px; font-size: 10px; }
+      table { font-size: 9.5px; }
+      th, td { padding: 4px 5px; }
+      .totals-box { padding: 8px 10px; }
+      .total-row.final { font-size: 13px; }
     }
   `;
 }

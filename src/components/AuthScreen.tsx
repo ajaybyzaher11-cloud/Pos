@@ -78,15 +78,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             ) : (
               <BrandLogo
                 logoUrl={systemLogoUrl}
-                alt={systemName || 'بازار كليوباترا'}
+                alt={systemName?.trim() || 'إدارة المبيعات والمخزون'}
                 allowDynamicFallback={allowDynamicIconFallback}
                 className="w-11 h-11 rounded-lg bg-[#C89B3C]/20 border border-[#C89B3C]/40 text-[#E5BD67] shrink-0"
                 fallbackIcon={needsBootstrap ? <ShieldCheck className="w-6 h-6" /> : <Store className="w-6 h-6" />}
               />
             )}
             <div className="min-w-0">
-              <h1 className="text-xl font-bold tracking-tight truncate">{systemName || 'بازار كليوباترا'}</h1>
-              <p className="text-xs text-slate-300 mt-0.5">نظام إدارة المبيعات والمخزون</p>
+              <h1 className="text-xl font-bold tracking-tight truncate">
+                {systemName?.trim() || 'إدارة المبيعات والمخزون'}
+              </h1>
+              {systemName?.trim() && systemName.trim() !== 'إدارة المبيعات والمخزون' && (
+                <p className="text-xs text-slate-300 mt-0.5">نظام إدارة المبيعات والمخزون</p>
+              )}
             </div>
           </div>
         </div>

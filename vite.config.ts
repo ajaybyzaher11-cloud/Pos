@@ -109,8 +109,8 @@ export default defineConfig(({command}) => {
               urlPattern: /\/api\/(system\/settings|system\/app-icon\.png|manifest\.webmanifest)|\/manifest\.webmanifest/i,
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'app-branding-live-v2',
-                networkTimeoutSeconds: 2,
+                cacheName: 'app-branding-live-v3',
+                networkTimeoutSeconds: 4,
                 cacheableResponse: { statuses: [0, 200] },
                 expiration: {
                   maxEntries: 20,

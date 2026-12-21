@@ -1,10 +1,11 @@
 import 'dotenv/config';
 import express from 'express';
 import type { Request, Response } from 'express';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
-import { createExpressApp, setRealtimeHooks } from './server/app.ts';
+import { createExpressApp, renderBrandedIndexHtml, setRealtimeHooks } from './server/app.ts';
 import type { RealtimeClientMeta } from './server/app.ts';
 import { verifyToken } from './server/auth.ts';
 import { ensureDbReady } from './server/db.ts';
@@ -161,17 +162,41 @@ export function injectQuery(url, queryToInject) {
 export class ErrorOverlay extends HTMLElement {}
 `);
     });
+
+    app.get(['/', '/index.html'], async (req: Request, res: Response, next) => {
+      try {
+        const indexPath = path.resolve(process.cwd(), 'index.html');
+        const rawHtml = fs.readFileSync(indexPath, 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const branded = await renderBrandedIndexHtml(transformed);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+        res.status(200).send(branded);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    const distIndexPath = path.join(distDir, 'index.html');
+    app.use(express.static(distDir, { index: false }));
+    app.get('*', async (_req: Request, res: Response) => {
+      try {
+        const rawHtml = fs.readFileSync(distIndexPath, 'utf8');
+        const branded = await renderBrandedIndexHtml(rawHtml);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+        res.status(200).send(branded);
+      } catch {
+        res.sendFile(distIndexPath);
+      }
     });
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Cleopatra Bazaar POS server running on http://0.0.0.0:${PORT}`);
+    console.log(`POS server running on http://0.0.0.0:${PORT}`);
   });
 }
 

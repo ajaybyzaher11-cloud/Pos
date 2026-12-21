@@ -569,7 +569,7 @@ export async function sendTestOsNotification(
     };
   }
 
-  const brandName = branding?.systemName?.trim() || 'بازار كليوباترا';
+  const brandName = branding?.systemName?.trim() || 'إدارة المبيعات والمخزون';
   const testNotif: LiveNotification = {
     id: `local-test-${Date.now()}`,
     kind: 'NOTE',

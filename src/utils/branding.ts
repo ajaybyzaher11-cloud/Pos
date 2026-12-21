@@ -1,9 +1,21 @@
 const CACHED_SYSTEM_SETTINGS_KEY = 'cb_cached_system_settings_v1';
 const CACHED_LOGO_DATAURL_KEY = 'cb_cached_logo_dataurl_v1';
-export const DEFAULT_BAZAAR_NAME = 'بازار كليوباترا';
+export const DEFAULT_BAZAAR_NAME = 'إدارة المبيعات والمخزون';
 
 let memoryBazaarName: string | null = null;
 let memoryLogoCache: { url: string; dataUrl: string } | null = null;
+
+function readServerInjectedSystemName(): string {
+  try {
+    if (typeof window !== 'undefined' && window.__SERVER_SYSTEM_SETTINGS__?.system_name) {
+      const injected = window.__SERVER_SYSTEM_SETTINGS__.system_name.trim();
+      if (injected) return injected;
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
 
 export function setActiveBazaarName(name: string | null | undefined): void {
   const cleaned = typeof name === 'string' ? name.trim() : '';
@@ -14,6 +26,8 @@ export function getActiveBazaarName(overrideName?: string | null): string {
   const explicit = typeof overrideName === 'string' ? overrideName.trim() : '';
   if (explicit) return explicit;
   if (memoryBazaarName && memoryBazaarName.trim()) return memoryBazaarName.trim();
+  const injected = readServerInjectedSystemName();
+  if (injected) return injected;
   try {
     if (typeof localStorage !== 'undefined') {
       const raw = localStorage.getItem(CACHED_SYSTEM_SETTINGS_KEY);
@@ -43,8 +57,11 @@ export function getBrandFileSlug(overrideName?: string | null): string {
 export function syncDocumentBrandingMeta(name: string | null | undefined): void {
   if (typeof document === 'undefined') return;
   const resolved = (typeof name === 'string' ? name.trim() : '') || getActiveBazaarName();
-  const fullTitle = `${resolved} — نظام إدارة المبيعات والمخزون`;
-  const fullDesc = `تطبيق ويب متجاوب لإدارة مبيعات ومخزون ${resolved} في الوقت الفعلي بعملات مستقلة وصلاحيات هرمية.`;
+  const isNeutral = !resolved || resolved === DEFAULT_BAZAAR_NAME;
+  const fullTitle = isNeutral ? 'نظام إدارة المبيعات والمخزون' : `${resolved} — نظام إدارة المبيعات والمخزون`;
+  const fullDesc = isNeutral
+    ? 'تطبيق ويب متجاوب لإدارة المبيعات والمخزون في الوقت الفعلي بعملات مستقلة وصلاحيات هرمية.'
+    : `تطبيق ويب متجاوب لإدارة مبيعات ومخزون ${resolved} في الوقت الفعلي بعملات مستقلة وصلاحيات هرمية.`;
 
   document.title = fullTitle;
 
@@ -52,7 +69,7 @@ export function syncDocumentBrandingMeta(name: string | null | undefined): void 
     const el = document.querySelector<HTMLMetaElement>(selector);
     if (el) el.content = content;
   };
-  setMeta('meta[name="apple-mobile-web-app-title"]', resolved);
+  setMeta('meta[name="apple-mobile-web-app-title"]', isNeutral ? 'إدارة المبيعات' : resolved);
   setMeta('meta[name="description"]', fullDesc);
   setMeta('meta[property="og:title"]', fullTitle);
   setMeta('meta[property="og:description"]', fullDesc);
@@ -60,6 +77,9 @@ export function syncDocumentBrandingMeta(name: string | null | undefined): void 
 
 export function hasCachedSystemSettingsInStorage(): boolean {
   try {
+    if (typeof window !== 'undefined' && window.__SERVER_SYSTEM_SETTINGS__?.system_name) {
+      return true;
+    }
     if (typeof localStorage === 'undefined') return false;
     return Boolean(localStorage.getItem(CACHED_SYSTEM_SETTINGS_KEY));
   } catch {

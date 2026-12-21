@@ -44,6 +44,7 @@ import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
 import { SuppliersView } from './components/SuppliersView.tsx';
 import {
+  DEFAULT_BAZAAR_NAME,
   DEFAULT_THEME_COLORS,
   applySystemThemeColors,
   cacheLogoDataUrlFromUrl,
@@ -147,7 +148,7 @@ const CACHED_SYSTEM_SETTINGS_KEY = 'cb_cached_system_settings_v1';
 
 function loadCachedSystemSettings(): SystemSettings {
   const defaults: SystemSettings = {
-    system_name: 'بازار كليوباترا',
+    system_name: DEFAULT_BAZAAR_NAME,
     system_logo_url: null,
     system_logo_badge_url: null,
     group_avatar_url: null,
@@ -155,6 +156,18 @@ function loadCachedSystemSettings(): SystemSettings {
     ...DEFAULT_THEME_COLORS,
   };
   try {
+    const serverSys =
+      typeof window !== 'undefined' && window.__SERVER_SYSTEM_SETTINGS__
+        ? window.__SERVER_SYSTEM_SETTINGS__
+        : null;
+    if (serverSys && typeof serverSys === 'object') {
+      return {
+        ...defaults,
+        ...serverSys,
+        ...resolveThemeColors(serverSys),
+        system_name: serverSys.system_name?.trim() || defaults.system_name,
+      };
+    }
     const raw = localStorage.getItem(CACHED_SYSTEM_SETTINGS_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<SystemSettings>;
@@ -305,7 +318,7 @@ export default function App() {
     systemLogoUrl: string | null;
     systemLogoBadgeUrl: string | null;
   }>({
-    systemName: 'بازار كليوباترا',
+    systemName: DEFAULT_BAZAAR_NAME,
     systemLogoUrl: null,
     systemLogoBadgeUrl: null,
   });
@@ -324,7 +337,7 @@ export default function App() {
   const alertsInitializedRef = useRef<boolean>(false);
 
   useEffect(() => {
-    const resolvedName = systemSettings.system_name?.trim() || 'بازار كليوباترا';
+    const resolvedName = systemSettings.system_name?.trim() || DEFAULT_BAZAAR_NAME;
     setActiveBazaarName(resolvedName);
     const resolvedTheme = applySystemThemeColors(systemSettings);
     const resolvedLogo = systemSettings.system_logo_url ?? null;
@@ -334,7 +347,9 @@ export default function App() {
       systemLogoUrl: resolvedLogo,
       systemLogoBadgeUrl: resolvedBadge,
     };
-    syncDocumentBrandingMeta(resolvedName);
+    if (settingsHydrated) {
+      syncDocumentBrandingMeta(resolvedName);
+    }
 
     const iconLink = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
     if (iconLink) {
@@ -363,7 +378,7 @@ export default function App() {
     }
 
     const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
-    if (manifestLink) {
+    if (manifestLink && settingsHydrated) {
       const versionKey = `${resolvedName}|${resolvedLogo || 'default'}|${resolvedBadge || 'none'}|${resolvedTheme.theme_primary_color}|${resolvedTheme.theme_bg_color}`;
       manifestLink.href = `/api/manifest.webmanifest?v=${encodeURIComponent(versionKey)}`;
     }
@@ -1605,7 +1620,7 @@ export default function App() {
   };
 
   if (checkingBootstrap) {
-    const brandTitle = systemSettings.system_name?.trim() || 'بازار كليوباترا';
+    const brandTitle = settingsHydrated ? (systemSettings.system_name?.trim() || DEFAULT_BAZAAR_NAME) : '';
     return (
       <div className="min-h-[100dvh] bg-[#F6F5F0] flex flex-col items-center justify-center gap-3 p-6 text-center">
         <BrandLogo
@@ -1615,7 +1630,7 @@ export default function App() {
           className="w-14 h-14 rounded-2xl bg-[#132238] border border-[#C89B3C]/50 text-[#E5BD67] shadow-md"
           iconClassName="w-6 h-6"
         />
-        <div className="text-sm font-bold text-[#132238]">{brandTitle}</div>
+        {brandTitle && <div className="text-sm font-bold text-[#132238]">{brandTitle}</div>}
         <div className="text-xs text-slate-500">جاري تجهيز التطبيق...</div>
       </div>
     );
@@ -1719,7 +1734,7 @@ export default function App() {
               iconClassName="w-5 h-5"
             />
             <div className="min-w-0">
-              <div className="text-base font-bold truncate">{systemSettings.system_name || 'بازار كليوباترا'}</div>
+              <div className="text-base font-bold truncate">{systemSettings.system_name || DEFAULT_BAZAAR_NAME}</div>
               <div className="text-[11px] text-slate-300 truncate">نظام إدارة المبيعات والمخزون</div>
             </div>
           </div>
@@ -1805,7 +1820,7 @@ export default function App() {
                     className="w-8 h-8 rounded-lg bg-[#C89B3C]/20 border border-[#C89B3C]/40 text-[#E5BD67] shrink-0"
                     iconClassName="w-4 h-4"
                   />
-                  <span className="font-bold text-base truncate">{systemSettings.system_name || 'بازار كليوباترا'}</span>
+                  <span className="font-bold text-base truncate">{systemSettings.system_name || DEFAULT_BAZAAR_NAME}</span>
                 </div>
                 <button onClick={() => setMobileMenuOpen(false)} className="text-slate-300 p-1 shrink-0">
                   <X className="w-5 h-5" />
@@ -1894,7 +1909,7 @@ export default function App() {
               <Menu className="w-5 h-5" />
             </button>
             <div className="text-sm font-bold text-[#132238] truncate">
-              {navItems.find((n) => n.id === activeTab)?.label ?? (systemSettings.system_name || 'بازار كليوباترا')}
+              {navItems.find((n) => n.id === activeTab)?.label ?? (systemSettings.system_name || DEFAULT_BAZAAR_NAME)}
             </div>
             <span className="hidden xl:inline text-slate-300">|</span>
             <span className="hidden xl:inline text-xs text-slate-500 whitespace-nowrap">{todayFormatted}</span>
@@ -2394,7 +2409,7 @@ export default function App() {
               }}
               onFactoryResetComplete={async () => {
                 const resetDefaults: SystemSettings = {
-                  system_name: 'بازار كليوباترا',
+                  system_name: DEFAULT_BAZAAR_NAME,
                   system_logo_url: null,
                   system_logo_badge_url: null,
                   group_avatar_url: null,

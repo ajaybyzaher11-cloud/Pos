@@ -29,8 +29,10 @@
           var root = document.getElementById('root');
           if (!root || root.childElementCount > 0) return;
 
+          var serverSys = (window.__SERVER_SYSTEM_SETTINGS__ && typeof window.__SERVER_SYSTEM_SETTINGS__ === 'object') ? window.__SERVER_SYSTEM_SETTINGS__ : null;
           var rawSys = localStorage.getItem('cb_cached_system_settings_v1');
-          var sys = rawSys ? JSON.parse(rawSys) : null;
+          var localSys = rawSys ? JSON.parse(rawSys) : null;
+          var sys = serverSys || localSys;
           var brandName = (sys && typeof sys.system_name === 'string' && sys.system_name.trim()) ? sys.system_name.trim() : '';
           var displayBrand = brandName || 'إدارة المبيعات والمخزون';
           var logoUrl = (sys && typeof sys.system_logo_url === 'string' && sys.system_logo_url) ? sys.system_logo_url : null;
@@ -57,7 +59,7 @@
             logoSrc = '/api/system/app-icon.png';
           }
 
-          if (brandName) {
+          if (brandName && brandName !== 'إدارة المبيعات والمخزون') {
             var fullTitle = brandName + ' — نظام إدارة المبيعات والمخزون';
             document.title = fullTitle;
             var appleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');

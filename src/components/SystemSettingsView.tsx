@@ -60,10 +60,10 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
   const groupInputRef = useRef<HTMLInputElement | null>(null);
   const teamInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [systemName, setSystemName] = useState(systemSettings.system_name || 'بازار كليوباترا');
+  const [systemName, setSystemName] = useState(systemSettings.system_name || '');
 
   useEffect(() => {
-    setSystemName(systemSettings.system_name || 'بازار كليوباترا');
+    setSystemName(systemSettings.system_name || '');
   }, [systemSettings.system_name]);
 
   const autoBadgeSyncRef = useRef<string | null>(null);

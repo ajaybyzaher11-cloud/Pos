@@ -228,7 +228,7 @@ async function removeAvatarFile(avatarUrl: string | null | undefined): Promise<v
   }
 }
 
-const DEFAULT_SYSTEM_NAME = 'بازار كليوباترا';
+const DEFAULT_SYSTEM_NAME = 'إدارة المبيعات والمخزون';
 const DEFAULT_THEME_COLORS = {
   theme_primary_color: '#132238',
   theme_accent_color: '#C89B3C',
@@ -2693,12 +2693,15 @@ export function createExpressApp(): express.Express {
   app.get(
     '/api/system/settings',
     asyncHandler(async (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
       if (!getDbStatus().persistent) {
         res.json({
           system_name: DEFAULT_SYSTEM_NAME,
           system_logo_url: null,
           group_avatar_url: null,
           team_avatar_url: null,
+          ...DEFAULT_THEME_COLORS,
         } satisfies SystemSettings);
         return;
       }
@@ -2963,7 +2966,10 @@ export function createExpressApp(): express.Express {
           id: '/',
           name: resolvedName,
           short_name: resolvedName,
-          description: `تطبيق إدارة المبيعات والمخزون والتنبيهات الفورية لـ ${resolvedName}.`,
+          description:
+            resolvedName === DEFAULT_SYSTEM_NAME
+              ? 'تطبيق إدارة المبيعات والمخزون والتنبيهات الفورية.'
+              : `تطبيق إدارة المبيعات والمخزون والتنبيهات الفورية لـ ${resolvedName}.`,
           theme_color: sys.theme_primary_color || DEFAULT_THEME_COLORS.theme_primary_color,
           background_color: sys.theme_bg_color || DEFAULT_THEME_COLORS.theme_bg_color,
           display: 'standalone',
@@ -4012,4 +4018,89 @@ export function createExpressApp(): express.Express {
   });
 
   return app;
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function safeJsonForInlineScript(value: unknown): string {
+  return JSON.stringify(value)
+    .replaceAll('<', '\\u003c')
+    .replaceAll('>', '\\u003e')
+    .replaceAll('&', '\\u0026')
+    .replaceAll('\u2028', '\\u2028')
+    .replaceAll('\u2029', '\\u2029');
+}
+
+export async function renderBrandedIndexHtml(rawHtml: string): Promise<string> {
+  let sys: SystemSettings = {
+    system_name: DEFAULT_SYSTEM_NAME,
+    system_logo_url: null,
+    system_logo_badge_url: null,
+    group_avatar_url: null,
+    team_avatar_url: null,
+    ...DEFAULT_THEME_COLORS,
+  };
+  try {
+    if (getDbStatus().persistent) {
+      await ensureDbReady();
+      sys = await getSystemSettings();
+    }
+  } catch {
+    return rawHtml;
+  }
+
+  const resolvedName = sys.system_name?.trim() || DEFAULT_SYSTEM_NAME;
+  const isNeutral = resolvedName === DEFAULT_SYSTEM_NAME;
+  const fullTitle = isNeutral ? 'نظام إدارة المبيعات والمخزون' : `${resolvedName} — نظام إدارة المبيعات والمخزون`;
+  const appleTitle = isNeutral ? 'إدارة المبيعات' : resolvedName;
+  const fullDesc = isNeutral
+    ? 'تطبيق ويب متجاوب لإدارة المبيعات والمخزون في الوقت الفعلي بعملات مستقلة وصلاحيات هرمية.'
+    : `تطبيق ويب متجاوب لإدارة مبيعات ومخزون ${resolvedName} في الوقت الفعلي بعملات مستقلة وصلاحيات هرمية.`;
+  const themeColor = sys.theme_primary_color || DEFAULT_THEME_COLORS.theme_primary_color;
+
+  let html = rawHtml;
+  html = html.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${escapeHtmlAttr(fullTitle)}</title>`);
+  html = html.replace(
+    /<meta\s+name="apple-mobile-web-app-title"\s+content="[^"]*"\s*\/?>/i,
+    () => `<meta name="apple-mobile-web-app-title" content="${escapeHtmlAttr(appleTitle)}" />`
+  );
+  html = html.replace(
+    /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+    () => `<meta name="description" content="${escapeHtmlAttr(fullDesc)}" />`
+  );
+  html = html.replace(
+    /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
+    () => `<meta property="og:title" content="${escapeHtmlAttr(fullTitle)}" />`
+  );
+  html = html.replace(
+    /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+    () => `<meta property="og:description" content="${escapeHtmlAttr(fullDesc)}" />`
+  );
+  html = html.replace(
+    /<meta\s+name="theme-color"\s+content="[^"]*"\s*\/?>/i,
+    () => `<meta name="theme-color" content="${escapeHtmlAttr(themeColor)}" />`
+  );
+
+  if (sys.system_logo_url) {
+    const safeLogo = escapeHtmlAttr(sys.system_logo_url);
+    html = html.replace(
+      /<link\s+rel="icon"[^>]*\/?>/i,
+      () => `<link rel="icon" href="${safeLogo}" />`
+    );
+    html = html.replace(
+      /<link\s+rel="apple-touch-icon"[^>]*\/?>/i,
+      () => `<link rel="apple-touch-icon" href="${safeLogo}" />`
+    );
+  }
+
+  const injectedScript = `<script>window.__SERVER_SYSTEM_SETTINGS__=${safeJsonForInlineScript(sys)};</script>`;
+  html = html.replace('</head>', () => `    ${injectedScript}\n  </head>`);
+  return html;
 }

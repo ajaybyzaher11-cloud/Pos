@@ -17,7 +17,7 @@ export const OfflineScreen: React.FC<OfflineScreenProps> = ({
   retrying = false,
   onRetry,
 }) => {
-  const title = systemName?.trim() || 'بازار كليوباترا';
+  const title = systemName?.trim() || 'إدارة المبيعات والمخزون';
 
   return (
     <div className="min-h-[100dvh] bg-[#F6F5F0] flex flex-col items-center justify-center p-4 sm:p-5 overflow-y-auto">

@@ -403,11 +403,11 @@ self.addEventListener('push', (event) => {
     try {
       payload = event.data.json();
     } catch {
-      payload = { title: 'بازار كليوباترا', message: event.data.text() };
+      payload = { title: 'إدارة المبيعات والمخزون', message: event.data.text() };
     }
   }
 
-  const brandName = String(payload.brandName || '').trim() || 'بازار كليوباترا';
+  const brandName = String(payload.brandName || '').trim() || 'إدارة المبيعات والمخزون';
   const title = payload.title || brandName;
   const body = payload.message || 'يوجد إشعار جديد في النظام';
   const notifId = String(payload.id || `cb-${Date.now()}`);

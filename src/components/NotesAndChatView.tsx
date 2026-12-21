@@ -929,11 +929,11 @@ export const NotesAndChatView: React.FC<NotesAndChatViewProps> = ({
                     <div className="flex items-center gap-2.5 min-w-0">
                       <UserAvatar
                         name="طاقم البازار"
-                        avatarUrl={chatSettings?.team_avatar_url}
+                        avatarUrl={chatSettings?.group_avatar_url || chatSettings?.team_avatar_url}
                         isGroup
                         size="sm"
-                        onClick={isAdmin && onOpenAvatarSettings ? () => onOpenAvatarSettings('team') : undefined}
-                        title={isAdmin ? 'تغيير صورة طاقم البازار' : undefined}
+                        onClick={isAdmin && onOpenAvatarSettings ? () => onOpenAvatarSettings('group') : undefined}
+                        title={isAdmin ? 'تغيير صورة المجموعة العامة وطاقم البازار' : undefined}
                       />
                       <div className="min-w-0">
                         <div className="text-sm font-bold text-[#132238] truncate">طاقم البازار</div>
@@ -947,12 +947,12 @@ export const NotesAndChatView: React.FC<NotesAndChatViewProps> = ({
                     {isAdmin && onOpenAvatarSettings && (
                       <button
                         type="button"
-                        onClick={() => onOpenAvatarSettings('team')}
+                        onClick={() => onOpenAvatarSettings('group')}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#E5E1D8] hover:border-[#C89B3C] text-[11px] font-semibold text-[#132238] cursor-pointer shrink-0"
-                        title="تغيير صورة طاقم البازار"
+                        title="تغيير صورة المجموعة العامة وطاقم البازار"
                       >
                         <Camera className="w-3.5 h-3.5 text-[#9A7222]" />
-                        <span className="hidden sm:inline">صورة الطاقم</span>
+                        <span className="hidden sm:inline">صورة المجموعة والطاقم</span>
                       </button>
                     )}
                   </div>
@@ -996,7 +996,7 @@ export const NotesAndChatView: React.FC<NotesAndChatViewProps> = ({
                             ? () => onOpenAvatarSettings('group')
                             : undefined
                         }
-                        title={selectedThread.kind === 'group' && isAdmin ? 'تغيير صورة المجموعة العامة' : undefined}
+                        title={selectedThread.kind === 'group' && isAdmin ? 'تغيير صورة المجموعة العامة وطاقم البازار' : undefined}
                       />
                     )}
 
@@ -1027,10 +1027,10 @@ export const NotesAndChatView: React.FC<NotesAndChatViewProps> = ({
                         type="button"
                         onClick={() => onOpenAvatarSettings('group')}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#E5E1D8] hover:border-[#C89B3C] text-[11px] font-semibold text-[#132238] cursor-pointer shrink-0"
-                        title="تغيير صورة المجموعة العامة"
+                        title="تغيير صورة المجموعة العامة وطاقم البازار"
                       >
                         <Camera className="w-3.5 h-3.5 text-[#9A7222]" />
-                        <span className="hidden sm:inline">صورة المجموعة</span>
+                        <span className="hidden sm:inline">صورة المجموعة والطاقم</span>
                       </button>
                     )}
 
@@ -1263,8 +1263,8 @@ export const NotesAndChatView: React.FC<NotesAndChatViewProps> = ({
                             ? 'border-white/20 text-[#E5BD67] hover:bg-white/10'
                             : 'border-[#E5E1D8] bg-white text-[#9A7222] hover:border-[#C89B3C]'
                         }`}
-                        title="تغيير صورة المجموعة العامة"
-                        aria-label="تغيير صورة المجموعة العامة"
+                        title="تغيير صورة المجموعة العامة وطاقم البازار"
+                        aria-label="تغيير صورة المجموعة العامة وطاقم البازار"
                       >
                         <Camera className="w-3.5 h-3.5" />
                       </button>
@@ -1333,11 +1333,11 @@ export const NotesAndChatView: React.FC<NotesAndChatViewProps> = ({
                 <div className="flex-1 flex flex-col items-center justify-center p-6 text-center bg-[#F6F5F0]/50 space-y-3">
                   <UserAvatar
                     name="طاقم البازار"
-                    avatarUrl={chatSettings?.team_avatar_url}
+                    avatarUrl={chatSettings?.group_avatar_url || chatSettings?.team_avatar_url}
                     isGroup
                     size="xl"
-                    onClick={isAdmin && onOpenAvatarSettings ? () => onOpenAvatarSettings('team') : undefined}
-                    title={isAdmin ? 'تغيير صورة طاقم البازار' : undefined}
+                    onClick={isAdmin && onOpenAvatarSettings ? () => onOpenAvatarSettings('group') : undefined}
+                    title={isAdmin ? 'تغيير صورة المجموعة العامة وطاقم البازار' : undefined}
                   />
                   <div className="space-y-1">
                     <div className="text-sm font-bold text-[#132238]">

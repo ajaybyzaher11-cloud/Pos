@@ -37,7 +37,7 @@ interface SystemSettingsViewProps {
   onFactoryResetComplete: () => Promise<void> | void;
 }
 
-type BrandingTarget = 'logo' | 'group' | 'team';
+type BrandingTarget = 'logo' | 'group';
 
 interface CropRequestState {
   target: BrandingTarget;
@@ -47,8 +47,7 @@ interface CropRequestState {
 
 const TARGET_LABELS: Record<BrandingTarget, string> = {
   logo: 'تحديد وقص صورة التطبيق',
-  group: 'تحديد وقص صورة المجموعة العامة',
-  team: 'تحديد وقص صورة طاقم البازار',
+  group: 'تحديد وقص صورة المجموعة العامة وطاقم البازار',
 };
 
 export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
@@ -58,7 +57,6 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
 }) => {
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const groupInputRef = useRef<HTMLInputElement | null>(null);
-  const teamInputRef = useRef<HTMLInputElement | null>(null);
 
   const [systemName, setSystemName] = useState(systemSettings.system_name || '');
 
@@ -271,7 +269,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
         await onSettingsUpdated(updated);
         setBrandingMsg(
           syncLogoWithGroups
-            ? 'تم قص وحفظ صورة التطبيق وتحديث صور مجموعات الدردشة بها بنجاح.'
+            ? 'تم قص وحفظ صورة التطبيق وتحديث صورة المجموعة وطاقم البازار بها بنجاح.'
             : 'تم قص وحفظ صورة التطبيق بنجاح.'
         );
       } else {
@@ -288,11 +286,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           group_avatar_url: res.group_avatar_url,
           team_avatar_url: res.team_avatar_url,
         });
-        setBrandingMsg(
-          target === 'group'
-            ? 'تم قص وحفظ صورة المجموعة العامة بنجاح.'
-            : 'تم قص وحفظ صورة طاقم البازار بنجاح.'
-        );
+        setBrandingMsg('تم قص وحفظ صورة المجموعة العامة وطاقم البازار بنجاح.');
       }
       setCropRequest(null);
     } catch (err) {
@@ -326,11 +320,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           group_avatar_url: res.group_avatar_url,
           team_avatar_url: res.team_avatar_url,
         });
-        setBrandingMsg(
-          target === 'group'
-            ? 'تمت إزالة صورة المجموعة العامة.'
-            : 'تمت إزالة صورة طاقم البازار.'
-        );
+        setBrandingMsg('تمت إزالة صورة المجموعة العامة وطاقم البازار.');
       }
     } catch (err) {
       setBrandingError(err instanceof Error ? err.message : 'تعذر إزالة الصورة');
@@ -405,7 +395,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
         <div>
           <h1 className="text-xl font-bold text-[#132238]">إعدادات التطبيق والنظام</h1>
           <p className="text-xs text-slate-600 mt-1">
-            التحكم في اسم وشعار التطبيق وصور مجموعات الدردشة مع إمكانية القص والتحديد بدقة، وإعادة ضبط النظام (للإدارة فقط).
+            التحكم في اسم وشعار التطبيق وصورة المجموعة وطاقم البازار الموحدة مع إمكانية القص والتحديد بدقة، وإعادة ضبط النظام (للإدارة فقط).
           </p>
         </div>
       </div>
@@ -441,16 +431,6 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
         className="hidden"
         onChange={(e) => {
           openCropperWithFile('group', e.target.files?.[0]);
-          e.target.value = '';
-        }}
-      />
-      <input
-        ref={teamInputRef}
-        type="file"
-        accept="image/*"
-        className="hidden"
-        onChange={(e) => {
-          openCropperWithFile('team', e.target.files?.[0]);
           e.target.value = '';
         }}
       />
@@ -598,142 +578,84 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
           </div>
         </section>
 
-        {/* Chat Groups Avatars (Admin Only) */}
+        {/* Unified General Group & Bazaar Staff Avatar (Admin Only) */}
         <section className="bg-white border border-[#E5E1D8] rounded-xl p-5 space-y-5">
           <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#F0EDE6]">
             <div>
-              <h2 className="text-base font-bold text-[#132238]">صور مجموعات الدردشة</h2>
+              <h2 className="text-base font-bold text-[#132238]">صورة المجموعة وطاقم البازار</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                تحكم الإدارة في صور المجموعات الجماعية مع أداة القص والتحديد (مقفلة لغير الإدارة).
+                صورة واحدة موحدة تتغير مرة واحدة وتُطبَّق تلقائياً على المجموعة العامة وطاقم البازار معاً (للإدارة فقط).
               </p>
             </div>
             <MessageSquare className="w-5 h-5 text-[#C89B3C] shrink-0" />
           </div>
 
-          <div className="space-y-4">
-            {/* General Group Chat */}
-            <div className="border border-[#E5E1D8] bg-[#FAF8F3]/60 rounded-xl p-4 space-y-3">
-              <div className="flex items-center gap-3.5">
-                <UserAvatar
-                  name="المجموعة العامة"
-                  avatarUrl={systemSettings.group_avatar_url}
-                  isGroup
-                  size="lg"
-                />
-                <div className="flex-1 min-w-0">
-                  <div className="text-sm font-bold text-[#132238]">المجموعة العامة</div>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    تظهر في المحادثة الجماعية العامة لجميع أعضاء البازار.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={anyBrandingBusy}
-                  onClick={() => groupInputRef.current?.click()}
-                  className="flex-1 min-w-[9rem] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#132238] hover:bg-[#1C3150] text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
-                >
-                  <Camera className="w-3.5 h-3.5 text-[#E5BD67]" />
-                  <span>
-                    {busyTarget === 'group'
-                      ? 'جاري الحفظ...'
-                      : systemSettings.group_avatar_url
-                        ? 'تغيير وقص الصورة'
-                        : 'اختيار وقص صورة'}
-                  </span>
-                </button>
-
-                {systemSettings.group_avatar_url && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={anyBrandingBusy}
-                      onClick={() => openCropperWithExisting('group', systemSettings.group_avatar_url)}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D3C8] bg-white hover:bg-slate-50 text-[#132238] text-xs font-bold disabled:opacity-50 cursor-pointer"
-                    >
-                      <Crop className="w-3.5 h-3.5 text-[#C89B3C]" />
-                      <span>قص الحالية</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={anyBrandingBusy}
-                      onClick={() => void handleDeleteTargetImage('group')}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold disabled:opacity-50 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>إزالة</span>
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {/* Bazaar Staff Group */}
-            <div className="border border-[#E5E1D8] bg-[#FAF8F3]/60 rounded-xl p-4 space-y-3">
-              <div className="flex items-center gap-3.5">
-                <UserAvatar
-                  name="طاقم البازار"
-                  avatarUrl={systemSettings.team_avatar_url}
-                  isGroup
-                  size="lg"
-                />
-                <div className="flex-1 min-w-0">
-                  <div className="text-sm font-bold text-[#132238] flex items-center gap-1.5">
-                    <span>طاقم البازار</span>
-                    <Users className="w-3.5 h-3.5 text-[#C89B3C]" />
+          {(() => {
+            const sharedAvatarUrl = systemSettings.group_avatar_url || systemSettings.team_avatar_url;
+            return (
+              <div className="border border-[#E5E1D8] bg-[#FAF8F3]/60 rounded-xl p-4 space-y-4">
+                <div className="flex items-center gap-3.5">
+                  <UserAvatar
+                    name="المجموعة العامة وطاقم البازار"
+                    avatarUrl={sharedAvatarUrl}
+                    isGroup
+                    size="xl"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-bold text-[#132238] flex items-center gap-1.5">
+                      <span>المجموعة العامة وطاقم البازار</span>
+                      <Users className="w-3.5 h-3.5 text-[#C89B3C]" />
+                    </div>
+                    <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                      أي تغيير أو قص أو إزالة لهذه الصورة يحدّث تلقائياً صورة المحادثة الجماعية العامة ورأس قائمة طاقم البازار وسجل المحادثات في خطوة واحدة.
+                    </p>
                   </div>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    تظهر في رأس قائمة طاقم البازار وسجل المحادثات.
-                  </p>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={anyBrandingBusy}
+                    onClick={() => groupInputRef.current?.click()}
+                    className="flex-1 min-w-[9rem] inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-[#132238] hover:bg-[#1C3150] text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                  >
+                    <Camera className="w-3.5 h-3.5 text-[#E5BD67]" />
+                    <span>
+                      {busyTarget === 'group'
+                        ? 'جاري الحفظ...'
+                        : sharedAvatarUrl
+                          ? 'تغيير وقص الصورة'
+                          : 'اختيار وقص صورة'}
+                    </span>
+                  </button>
+
+                  {sharedAvatarUrl && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={anyBrandingBusy}
+                        onClick={() => openCropperWithExisting('group', sharedAvatarUrl)}
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg border border-[#D8D3C8] bg-white hover:bg-slate-50 text-[#132238] text-xs font-bold disabled:opacity-50 cursor-pointer"
+                      >
+                        <Crop className="w-3.5 h-3.5 text-[#C89B3C]" />
+                        <span>قص الحالية</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={anyBrandingBusy}
+                        onClick={() => void handleDeleteTargetImage('group')}
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold disabled:opacity-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>إزالة</span>
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
-
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={anyBrandingBusy}
-                  onClick={() => teamInputRef.current?.click()}
-                  className="flex-1 min-w-[9rem] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#132238] hover:bg-[#1C3150] text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
-                >
-                  <Camera className="w-3.5 h-3.5 text-[#E5BD67]" />
-                  <span>
-                    {busyTarget === 'team'
-                      ? 'جاري الحفظ...'
-                      : systemSettings.team_avatar_url
-                        ? 'تغيير وقص الصورة'
-                        : 'اختيار وقص صورة'}
-                  </span>
-                </button>
-
-                {systemSettings.team_avatar_url && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={anyBrandingBusy}
-                      onClick={() => openCropperWithExisting('team', systemSettings.team_avatar_url)}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-[#D8D3C8] bg-white hover:bg-slate-50 text-[#132238] text-xs font-bold disabled:opacity-50 cursor-pointer"
-                    >
-                      <Crop className="w-3.5 h-3.5 text-[#C89B3C]" />
-                      <span>قص الحالية</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={anyBrandingBusy}
-                      onClick={() => void handleDeleteTargetImage('team')}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold disabled:opacity-50 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>إزالة</span>
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
+            );
+          })()}
         </section>
       </div>
 
@@ -1124,7 +1046,7 @@ export const SystemSettingsView: React.FC<SystemSettingsViewProps> = ({
                 onChange={(e) => setSyncLogoWithGroups(e.target.checked)}
                 className="accent-[#132238] cursor-pointer"
               />
-              <span className="font-semibold">تطبيق نفس الصورة تلقائياً على مجموعات الدردشة أيضاً</span>
+              <span className="font-semibold">تطبيق نفس الصورة تلقائياً على المجموعة العامة وطاقم البازار</span>
             </label>
           ) : undefined
         }

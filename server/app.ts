@@ -288,17 +288,21 @@ async function getSystemSettings(): Promise<SystemSettings> {
   const systemLogo = rawSystemLogo && rawSystemLogo.length > 0 ? rawSystemLogo : null;
   const systemLogoBadge =
     systemLogo && rawSystemLogoBadge && rawSystemLogoBadge.length > 0 ? rawSystemLogoBadge : null;
-  const groupAvatar =
-    rawGroupAvatar === null ? systemLogo : rawGroupAvatar.length > 0 ? rawGroupAvatar : null;
-  const teamAvatar =
-    rawTeamAvatar === null ? systemLogo : rawTeamAvatar.length > 0 ? rawTeamAvatar : null;
+  const sharedGroupAvatar =
+    rawGroupAvatar === null && rawTeamAvatar === null
+      ? systemLogo
+      : rawGroupAvatar && rawGroupAvatar.length > 0
+        ? rawGroupAvatar
+        : rawTeamAvatar && rawTeamAvatar.length > 0
+          ? rawTeamAvatar
+          : null;
 
   return {
     system_name: rawName || DEFAULT_SYSTEM_NAME,
     system_logo_url: systemLogo,
     system_logo_badge_url: systemLogoBadge,
-    group_avatar_url: groupAvatar,
-    team_avatar_url: teamAvatar,
+    group_avatar_url: sharedGroupAvatar,
+    team_avatar_url: sharedGroupAvatar,
     theme_primary_color: themePrimary,
     theme_accent_color: themeAccent,
     theme_bg_color: themeBg,
@@ -2763,7 +2767,7 @@ export function createExpressApp(): express.Express {
     },
     asyncHandler(async (req: AuthedRequest, res: Response) => {
       const rawKind = String(req.query.kind || req.body?.kind || '').trim();
-      if (rawKind !== 'group' && rawKind !== 'team') {
+      if (rawKind !== 'group' && rawKind !== 'team' && rawKind !== 'shared') {
         res.status(400).json({ error: 'نوع الصورة غير صالح' });
         return;
       }
@@ -2783,11 +2787,12 @@ export function createExpressApp(): express.Express {
       const origName = decodeOriginalFilename(req.file.originalname || `system-logo${ext}`);
       await saveUploadedFileToDb('system_logo', fileKey, req.file.mimetype, origName, req.file.buffer);
 
-      const settingKey = rawKind === 'group' ? 'group_avatar_url' : 'team_avatar_url';
-      const oldUrl = await getAppSetting(settingKey);
+      const oldGroupUrl = await getAppSetting('group_avatar_url');
+      const oldTeamUrl = await getAppSetting('team_avatar_url');
       const nextUrl = `/api/system/logo/${fileKey}`;
-      await setAppSetting(settingKey, nextUrl);
-      await cleanupUnreferencedBrandingUrls([oldUrl]);
+      await setAppSetting('group_avatar_url', nextUrl);
+      await setAppSetting('team_avatar_url', nextUrl);
+      await cleanupUnreferencedBrandingUrls([oldGroupUrl, oldTeamUrl]);
 
       broadcastSync(['system_settings', 'chat_settings', 'chat']);
       res.json(await getChatAvatarSettings());
@@ -2800,16 +2805,17 @@ export function createExpressApp(): express.Express {
     requireAdmin,
     asyncHandler(async (req: AuthedRequest, res: Response) => {
       const rawKind = String(req.query.kind || req.body?.kind || '').trim();
-      if (rawKind !== 'group' && rawKind !== 'team') {
+      if (rawKind !== 'group' && rawKind !== 'team' && rawKind !== 'shared') {
         res.status(400).json({ error: 'نوع الصورة غير صالح' });
         return;
       }
 
-      const settingKey = rawKind === 'group' ? 'group_avatar_url' : 'team_avatar_url';
-      const oldUrl = await getAppSetting(settingKey);
-      // Store empty string to mark this group avatar as explicitly cleared rather than falling back to system logo
-      await setAppSetting(settingKey, '');
-      await cleanupUnreferencedBrandingUrls([oldUrl]);
+      const oldGroupUrl = await getAppSetting('group_avatar_url');
+      const oldTeamUrl = await getAppSetting('team_avatar_url');
+      // Store empty string to mark the shared group/team avatar as explicitly cleared rather than falling back to system logo
+      await setAppSetting('group_avatar_url', '');
+      await setAppSetting('team_avatar_url', '');
+      await cleanupUnreferencedBrandingUrls([oldGroupUrl, oldTeamUrl]);
 
       broadcastSync(['system_settings', 'chat_settings', 'chat']);
       res.json(await getChatAvatarSettings());

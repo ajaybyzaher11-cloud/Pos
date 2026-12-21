@@ -184,7 +184,8 @@ export const AvatarSettingsModal: React.FC<AvatarSettingsModalProps> = ({
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStateRef = useRef<{ startDist: number; startZoom: number } | null>(null);
 
-  const [activeTarget, setActiveTarget] = useState<AvatarModalTarget>(isAdmin ? initialTarget : 'me');
+  const normalizedInitialTarget: 'me' | 'group' = initialTarget === 'me' ? 'me' : 'group';
+  const [activeTarget, setActiveTarget] = useState<'me' | 'group'>(isAdmin ? normalizedInitialTarget : 'me');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -212,13 +213,13 @@ export const AvatarSettingsModal: React.FC<AvatarSettingsModalProps> = ({
 
   useEffect(() => {
     if (open) {
-      setActiveTarget(isAdmin ? initialTarget : 'me');
+      setActiveTarget(isAdmin ? normalizedInitialTarget : 'me');
       setError(null);
     } else {
       resetCropState();
       setError(null);
     }
-  }, [open, initialTarget, isAdmin, resetCropState]);
+  }, [open, normalizedInitialTarget, isAdmin, resetCropState]);
 
   useEffect(() => {
     return () => {
@@ -522,36 +523,27 @@ export const AvatarSettingsModal: React.FC<AvatarSettingsModalProps> = ({
     previewImgHeight = cropSource.naturalHeight * scale;
   }
 
+  const sharedAvatarUrl = chatSettings?.group_avatar_url || chatSettings?.team_avatar_url || null;
   const targetMeta =
     activeTarget === 'group'
       ? {
-          title: 'صورة المجموعة العامة',
-          cropTitle: 'تحديد وقص صورة المجموعة العامة',
-          name: 'المجموعة العامة',
-          subtitle: 'تظهر في المحادثة الجماعية العامة لجميع أعضاء البازار (للإدارة فقط)',
-          avatarUrl: chatSettings?.group_avatar_url ?? null,
+          title: 'صورة المجموعة وطاقم البازار',
+          cropTitle: 'تحديد وقص صورة المجموعة وطاقم البازار',
+          name: 'المجموعة العامة وطاقم البازار',
+          subtitle: 'صورة واحدة موحدة تُطبَّق تلقائياً على المجموعة العامة وطاقم البازار معاً (للإدارة فقط)',
+          avatarUrl: sharedAvatarUrl,
           isGroup: true,
-          selectLabel: chatSettings?.group_avatar_url ? 'تغيير وقص صورة المجموعة' : 'اختيار وقص صورة للمجموعة',
+          selectLabel: sharedAvatarUrl ? 'تغيير وقص الصورة الموحدة' : 'اختيار وقص صورة موحدة',
         }
-      : activeTarget === 'team'
-        ? {
-            title: 'صورة طاقم البازار',
-            cropTitle: 'تحديد وقص صورة طاقم البازار',
-            name: 'طاقم البازار',
-            subtitle: 'تظهر في رأس قائمة طاقم البازار وسجل المحادثات (للإدارة فقط)',
-            avatarUrl: chatSettings?.team_avatar_url ?? null,
-            isGroup: true,
-            selectLabel: chatSettings?.team_avatar_url ? 'تغيير وقص صورة الطاقم' : 'اختيار وقص صورة للطاقم',
-          }
-        : {
-            title: 'صورة الحساب الشخصي',
-            cropTitle: 'تحديد وقص صورة الحساب',
-            name: user.name,
-            subtitle: getUserRoleDisplay(user),
-            avatarUrl: user.avatar_url ?? null,
-            isGroup: false,
-            selectLabel: user.avatar_url ? 'تغيير وتحديد صورة الحساب' : 'اختيار وتحديد صورة للحساب',
-          };
+      : {
+          title: 'صورة الحساب الشخصي',
+          cropTitle: 'تحديد وقص صورة الحساب',
+          name: user.name,
+          subtitle: getUserRoleDisplay(user),
+          avatarUrl: user.avatar_url ?? null,
+          isGroup: false,
+          selectLabel: user.avatar_url ? 'تغيير وتحديد صورة الحساب' : 'اختيار وتحديد صورة للحساب',
+        };
 
   return (
     <div
@@ -579,9 +571,9 @@ export const AvatarSettingsModal: React.FC<AvatarSettingsModalProps> = ({
           </button>
         </div>
 
-        {/* Admin Switcher: Personal Avatar | General Group | Bazaar Staff */}
+        {/* Admin Switcher: Personal Avatar | Unified Group & Staff Avatar */}
         {isAdmin && !cropSource && (
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#FAF8F3] border border-[#E5E1D8]">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#FAF8F3] border border-[#E5E1D8]">
             <button
               type="button"
               disabled={busy}
@@ -610,22 +602,7 @@ export const AvatarSettingsModal: React.FC<AvatarSettingsModalProps> = ({
                   : 'text-[#132238] hover:bg-white'
               }`}
             >
-              المجموعة العامة
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setActiveTarget('team');
-                setError(null);
-              }}
-              className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                activeTarget === 'team'
-                  ? 'bg-[#132238] text-white'
-                  : 'text-[#132238] hover:bg-white'
-              }`}
-            >
-              طاقم البازار
+              المجموعة وطاقم البازار
             </button>
           </div>
         )}

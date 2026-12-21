@@ -13,7 +13,6 @@ const dynamicBadgeReadyIcons = new Set<string>();
 const DYNAMIC_BADGE_PATH = '/api/system/dynamic-badge.png';
 const DYNAMIC_BADGE_CACHE_NAME = 'cb-dynamic-badge-v1';
 const APP_LOGOS_CACHE_NAME = 'cb-app-logos-v1';
-const UNIFIED_NOTIF_TAG = 'cb-bazaar-live';
 
 async function ensureDynamicBadgeUrl(imageUrl: string): Promise<string | undefined> {
   if (dynamicBadgeReadyIcons.has(imageUrl)) return DYNAMIC_BADGE_PATH;
@@ -119,7 +118,7 @@ function keysEqual(a: ArrayBuffer | null | undefined, b: Uint8Array): boolean {
   return true;
 }
 
-async function getReadyRegistration(): Promise<ServiceWorkerRegistration | null> {
+async function getReadyRegistration(timeoutMs = 12000): Promise<ServiceWorkerRegistration | null> {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
     return null;
   }
@@ -138,7 +137,7 @@ async function getReadyRegistration(): Promise<ServiceWorkerRegistration | null>
     }
     const readyWithTimeout = await Promise.race<ServiceWorkerRegistration | null>([
       navigator.serviceWorker.ready,
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
     ]);
     if (readyWithTimeout?.active) {
       return readyWithTimeout;
@@ -166,7 +165,7 @@ export function playConfiguredNotificationSound(overrideMode?: NotificationSound
   return Promise.resolve(true);
 }
 
-export async function syncPushSubscription(): Promise<{
+async function syncPushSubscriptionOnce(): Promise<{
   subscribed: boolean;
   permission: NotificationPermission | 'unsupported';
   reason?: string;
@@ -177,7 +176,11 @@ export async function syncPushSubscription(): Promise<{
   }
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return { subscribed: false, permission };
+    return {
+      subscribed: false,
+      permission,
+      reason: 'لا يوجد اتصال بالإنترنت حالياً لربط إشعارات الخلفية.',
+    };
   }
 
   try {
@@ -186,13 +189,17 @@ export async function syncPushSubscription(): Promise<{
       return {
         subscribed: false,
         permission,
-        reason: 'المتصفح الحالي لا يدعم إشعارات الخلفية.',
+        reason: 'المتصفح الحالي أو خدمة الخلفية غير جاهزة لاستقبال الإشعارات.',
       };
     }
 
     const { publicKey } = await apiFetch<{ publicKey: string }>('/api/push/vapid-public-key');
     if (!publicKey) {
-      return { subscribed: false, permission };
+      return {
+        subscribed: false,
+        permission,
+        reason: 'تعذر قراءة مفتاح إشعارات الخادم.',
+      };
     }
 
     const expectedAppKey = urlBase64ToUint8Array(publicKey);
@@ -214,28 +221,52 @@ export async function syncPushSubscription(): Promise<{
     }
 
     const json = subscription.toJSON();
-    if (json.endpoint && json.keys?.p256dh && json.keys?.auth) {
-      await apiFetch('/api/push/subscribe', {
-        method: 'POST',
-        body: JSON.stringify({
-          endpoint: json.endpoint,
-          keys: {
-            p256dh: json.keys.p256dh,
-            auth: json.keys.auth,
-          },
-          userAgent: navigator.userAgent,
-        }),
-      });
-      return { subscribed: true, permission };
+    if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
+      return {
+        subscribed: false,
+        permission,
+        reason: 'بيانات اشتراك إشعارات المتصفح غير مكتملة.',
+      };
     }
-    return { subscribed: false, permission };
-  } catch {
+
+    await apiFetch('/api/push/subscribe', {
+      method: 'POST',
+      body: JSON.stringify({
+        endpoint: json.endpoint,
+        keys: {
+          p256dh: json.keys.p256dh,
+          auth: json.keys.auth,
+        },
+        userAgent: navigator.userAgent,
+      }),
+    });
+
+    return { subscribed: true, permission };
+  } catch (err) {
     return {
       subscribed: false,
       permission,
-      reason: 'تعذر ربط إشعارات الجهاز حالياً، سيتم إعادة المحاولة تلقائياً.',
+      reason:
+        err instanceof Error && err.message
+          ? `تعذر ربط إشعارات الخلفية: ${err.message}`
+          : 'تعذر ربط إشعارات الجهاز حالياً، سيتم إعادة المحاولة تلقائياً.',
     };
   }
+}
+
+export async function syncPushSubscription(maxAttempts = 2): Promise<{
+  subscribed: boolean;
+  permission: NotificationPermission | 'unsupported';
+  reason?: string;
+}> {
+  let lastResult = await syncPushSubscriptionOnce();
+  for (let attempt = 1; attempt < maxAttempts; attempt += 1) {
+    if (lastResult.subscribed || lastResult.permission !== 'granted') break;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) break;
+    await new Promise((r) => setTimeout(r, 900 * attempt));
+    lastResult = await syncPushSubscriptionOnce();
+  }
+  return lastResult;
 }
 
 export async function requestAndSubscribePush(): Promise<{
@@ -257,7 +288,7 @@ export async function requestAndSubscribePush(): Promise<{
     if (permission === 'default') {
       permission = await Promise.race<NotificationPermission>([
         Notification.requestPermission(),
-        new Promise<NotificationPermission>((resolve) => setTimeout(() => resolve(Notification.permission), 5000)),
+        new Promise<NotificationPermission>((resolve) => setTimeout(() => resolve(Notification.permission), 10000)),
       ]);
     }
   } catch {
@@ -275,7 +306,7 @@ export async function requestAndSubscribePush(): Promise<{
     };
   }
 
-  return syncPushSubscription();
+  return syncPushSubscription(2);
 }
 
 export async function unsubscribePushSubscription(authToken: string): Promise<void> {
@@ -310,26 +341,6 @@ export interface OsNotificationBranding {
   systemLogoBadgeUrl?: string | null;
 }
 
-interface CompactNotifEntry {
-  id: string;
-  kind: LiveNotification['kind'];
-  title: string;
-  message: string;
-  peer_id?: number | 'group' | null;
-  created_at: string;
-}
-
-function toCompactNotifEntry(n: LiveNotification): CompactNotifEntry {
-  return {
-    id: String(n.id),
-    kind: n.kind,
-    title: String(n.title || ''),
-    message: String(n.message || ''),
-    peer_id: n.peer_id ?? null,
-    created_at: n.created_at || new Date().toISOString(),
-  };
-}
-
 export async function showOsNotificationsBatch(
   incomingList: LiveNotification[],
   overrideMode?: NotificationSoundMode,
@@ -351,7 +362,7 @@ export async function showOsNotificationsBatch(
     typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted';
 
   const latest = freshList[0];
-  const reg = hasOsNotificationSupport ? await getReadyRegistration() : null;
+  const reg = hasOsNotificationSupport ? await getReadyRegistration(4000) : null;
 
   let openNotifs: Notification[] = [];
   if (reg && 'getNotifications' in reg) {
@@ -362,13 +373,19 @@ export async function showOsNotificationsBatch(
     }
   }
 
-  const unifiedExisting = openNotifs.find((n) => n && n.tag === UNIFIED_NOTIF_TAG);
-  const existingData = (unifiedExisting?.data ?? {}) as {
-    items?: CompactNotifEntry[];
-    seenIds?: string[];
-  };
-  const existingSeenIds = Array.isArray(existingData.seenIds) ? existingData.seenIds.map(String) : [];
-  const unseenInTray = freshList.filter((item) => !existingSeenIds.includes(item.id));
+  const alreadyShownByPush = new Set<string>();
+  for (const n of openNotifs) {
+    const d = (n?.data ?? {}) as { id?: string; seenIds?: string[] };
+    if (n?.tag && n.tag.startsWith('cb-')) {
+      alreadyShownByPush.add(n.tag.slice(3));
+    }
+    if (d.id) alreadyShownByPush.add(String(d.id));
+    if (Array.isArray(d.seenIds)) {
+      for (const sid of d.seenIds) alreadyShownByPush.add(String(sid));
+    }
+  }
+
+  const unseenInTray = freshList.filter((item) => !alreadyShownByPush.has(item.id));
 
   // If Web Push already displayed every notification in this batch, do not double-chime or re-flash OS popup.
   if (hasOsNotificationSupport && reg && unseenInTray.length === 0) {
@@ -403,56 +420,23 @@ export async function showOsNotificationsBatch(
   const resolvedBadge = hasCustomLogo
     ? branding?.systemLogoBadgeUrl || (await ensureDynamicBadgeUrl(resolvedIcon)) || '/notif-badge.png'
     : '/notif-badge.png';
-  const parsedTime = latest.created_at ? Date.parse(latest.created_at) : NaN;
+
+  const targetList = unseenInTray.length > 0 ? unseenInTray : [latest];
+  const primary = targetList[0];
+  const parsedTime = primary.created_at ? Date.parse(primary.created_at) : NaN;
   const timestamp = Number.isFinite(parsedTime) ? parsedTime : Date.now();
+  const notifTag = `cb-${primary.id}`;
 
   if (reg && 'showNotification' in reg) {
-    const strayNotifs = openNotifs.filter((n) => n && n.tag !== UNIFIED_NOTIF_TAG);
-    const prevItems = Array.isArray(existingData.items) ? existingData.items : [];
-    const strayItems: CompactNotifEntry[] = strayNotifs.map((n) => {
-      const d = (n.data ?? {}) as Partial<LiveNotification>;
-      const rawTs = (n as Notification & { timestamp?: number }).timestamp;
-      return {
-        id: String(n.tag || d.id || `old-${Date.now()}`),
-        kind: d.kind || 'NOTE',
-        title: String(n.title || ''),
-        message: String(n.body || ''),
-        peer_id: d.peer_id ?? null,
-        created_at: typeof rawTs === 'number' ? new Date(rawTs).toISOString() : new Date().toISOString(),
-      };
-    });
-
-    const incomingEntries = unseenInTray.map(toCompactNotifEntry);
-    const mergedItems: CompactNotifEntry[] = [];
-    const idSet = new Set<string>();
-    for (const entry of [...incomingEntries, ...prevItems, ...strayItems]) {
-      if (!entry.id || idSet.has(entry.id)) continue;
-      idSet.add(entry.id);
-      mergedItems.push(entry);
-      if (mergedItems.length >= 5) break;
-    }
-
-    const seenIds = Array.from(
-      new Set([...unseenInTray.map((x) => x.id), ...existingSeenIds])
-    ).slice(0, 25);
-
-    for (const stray of strayNotifs) {
-      try {
-        stray.close();
-      } catch {
-        // ignore
-      }
-    }
-
-    const displayTitle =
-      mergedItems.length > 1 ? `${latest.title} (+${mergedItems.length - 1})` : latest.title;
+    const extraCount = targetList.length - 1;
+    const displayTitle = extraCount > 0 ? `${primary.title} (+${extraCount})` : primary.title;
     const displayBody =
-      mergedItems.length > 1
-        ? `${latest.message}\n${mergedItems
+      extraCount > 0
+        ? `${primary.message}\n${targetList
             .slice(1, 4)
             .map((x) => `• ${x.title}`)
             .join('\n')}`
-        : latest.message;
+        : primary.message;
 
     const options: NotificationOptions & {
       renotify?: boolean;
@@ -463,7 +447,7 @@ export async function showOsNotificationsBatch(
       body: displayBody,
       icon: resolvedIcon,
       badge: resolvedBadge,
-      tag: UNIFIED_NOTIF_TAG,
+      tag: notifTag,
       timestamp,
       renotify: true,
       silent: shouldMuteOsBanner,
@@ -472,9 +456,9 @@ export async function showOsNotificationsBatch(
       lang: 'ar',
       vibrate: shouldMuteOsBanner ? undefined : [250, 120, 250],
       data: {
-        ...latest,
-        items: mergedItems,
-        seenIds,
+        ...primary,
+        id: primary.id,
+        seenIds: targetList.map((x) => x.id),
       },
     };
 
@@ -487,19 +471,19 @@ export async function showOsNotificationsBatch(
   }
 
   try {
-    const n = new Notification(latest.title, {
-      body: latest.message,
+    const n = new Notification(primary.title, {
+      body: primary.message,
       icon: resolvedIcon,
       badge: resolvedBadge,
-      tag: UNIFIED_NOTIF_TAG,
+      tag: notifTag,
       silent: shouldMuteOsBanner,
       dir: 'rtl',
       lang: 'ar',
-      data: latest,
+      data: primary,
     });
     n.onclick = () => {
       window.focus();
-      window.dispatchEvent(new CustomEvent('cb-notif-click', { detail: latest }));
+      window.dispatchEvent(new CustomEvent('cb-notif-click', { detail: primary }));
       n.close();
     };
     return true;
@@ -531,7 +515,7 @@ export async function sendTestOsNotification(
   if (currentPerm === 'default') {
     subRes = await requestAndSubscribePush();
   } else if (currentPerm === 'granted') {
-    subRes = await syncPushSubscription();
+    subRes = await syncPushSubscription(2);
   } else {
     subRes = { subscribed: false, permission: currentPerm };
   }
@@ -549,7 +533,7 @@ export async function sendTestOsNotification(
       sentViaPush = res.sent > 0;
       if (!sentViaPush) {
         if (res.errors && res.errors.length > 0) {
-          pushReason = `تعذر تسليم إشعار الدفع من الخادم (${res.errors[0]}).`;
+          pushReason = `تعذر تسليم إشعار الخلفية من الخادم (${res.errors[0]}).`;
         } else if (res.total === 0) {
           pushReason = 'لا يوجد اشتراك مسجل لهذا الجهاز على الخادم؛ اضغط إعادة ربط الإشعارات.';
         }
@@ -560,12 +544,13 @@ export async function sendTestOsNotification(
     }
   }
 
-  if (sentViaPush) {
+  if (sentViaPush || delaySeconds > 0) {
     return {
-      sentViaPush: true,
+      sentViaPush,
       shownLocally: false,
-      subscribed: true,
+      subscribed: subRes.subscribed,
       permission: subRes.permission,
+      reason: pushReason,
     };
   }
 

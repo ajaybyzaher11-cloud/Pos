@@ -96,6 +96,7 @@ import {
   getNotificationPermissionState,
   precacheNotificationBranding,
   requestAndSubscribePush,
+  sendTestOsNotification,
   showOsNotification,
   showOsNotificationsBatch,
   syncPushSubscription,
@@ -296,6 +297,9 @@ export default function App() {
     getNotificationPermissionState()
   );
   const [enablingPush, setEnablingPush] = useState(false);
+  const [bgPushConnected, setBgPushConnected] = useState<boolean | null>(null);
+  const [bgPushNotice, setBgPushNotice] = useState<string | null>(null);
+  const [testingBgPush, setTestingBgPush] = useState(false);
   const [showSoundSettings, setShowSoundSettings] = useState(false);
   const [notifConsentOpen, setNotifConsentOpen] = useState(false);
   const [userNotifChoice, setUserNotifChoiceState] = useState<'accepted' | 'declined' | null>(null);
@@ -943,6 +947,9 @@ export default function App() {
     setNotifications([]);
     setToasts([]);
     setShowSoundSettings(false);
+    setBgPushConnected(null);
+    setBgPushNotice(null);
+    setTestingBgPush(false);
     setNotifConsentOpen(false);
     setUserNotifChoiceState(null);
     setNotifOpen(false);
@@ -1394,7 +1401,16 @@ export default function App() {
       setNotifPermission(perm);
       const userChoice = getUserNotifChoice(user.id);
       if (perm === 'granted' && userChoice !== 'declined') {
-        await syncPushSubscription();
+        const res = await syncPushSubscription(2);
+        if (!active) return;
+        setBgPushConnected(res.subscribed);
+        if (res.subscribed) {
+          setBgPushNotice(null);
+        } else if (res.reason) {
+          setBgPushNotice(res.reason);
+        }
+      } else if (perm !== 'granted') {
+        setBgPushConnected(false);
       }
     };
 
@@ -1411,8 +1427,19 @@ export default function App() {
         void refreshPushSync();
       }
     };
+    const onVisibilitySync = () => {
+      if (document.visibilityState === 'visible') {
+        onFocusOrOnlineSync();
+      }
+    };
+    const heartbeat = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+        onFocusOrOnlineSync();
+      }
+    }, 5 * 60 * 1000);
     window.addEventListener('focus', onFocusOrOnlineSync);
     window.addEventListener('online', onFocusOrOnlineSync);
+    document.addEventListener('visibilitychange', onVisibilitySync);
 
     const params = new URLSearchParams(window.location.search);
     const notifKind = params.get('notifKind') as LiveNotification['kind'] | null;
@@ -1441,11 +1468,13 @@ export default function App() {
 
     return () => {
       active = false;
+      window.clearInterval(heartbeat);
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('controllerchange', onSwControllerChange);
       }
       window.removeEventListener('focus', onFocusOrOnlineSync);
       window.removeEventListener('online', onFocusOrOnlineSync);
+      document.removeEventListener('visibilitychange', onVisibilitySync);
     };
   }, [user, token, handleNotificationClick]);
 
@@ -1561,6 +1590,12 @@ export default function App() {
     try {
       const result = await requestAndSubscribePush();
       setNotifPermission(result.permission);
+      setBgPushConnected(result.subscribed);
+      setBgPushNotice(
+        result.subscribed
+          ? 'تم ربط هذا الجهاز بإشعارات الخلفية بنجاح.'
+          : result.reason || 'تعذر ربط إشعارات الخلفية على هذا الجهاز حالياً.'
+      );
       if (result.permission === 'granted') {
         setToasts([]);
       }
@@ -2053,7 +2088,8 @@ export default function App() {
                     </div>
                   </div>
 
-                  {(notifPermission === 'default' || (notifPermission !== 'granted' && userNotifChoice === 'declined')) && (
+                  {(notifPermission === 'default' ||
+                    (notifPermission !== 'granted' && userNotifChoice === 'declined')) && (
                     <div className="px-3.5 py-2.5 border-b border-[#E5E1D8] bg-[#FAF8F3]/70">
                       <button
                         type="button"
@@ -2067,8 +2103,25 @@ export default function App() {
                     </div>
                   )}
 
+                  {notifPermission === 'granted' && bgPushConnected === false && (
+                    <div className="px-3.5 py-2.5 border-b border-amber-200 bg-amber-50 space-y-2">
+                      <div className="text-[11px] font-semibold text-amber-900 leading-relaxed">
+                        {bgPushNotice || 'إشعارات الخلفية غير مرتبطة بهذا الجهاز — أعد الربط لتصلك والتطبيق مغلق.'}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={enablingPush}
+                        onClick={() => void handleEnableOsNotifications(true)}
+                        className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-[#132238] hover:bg-[#1C3150] text-white text-xs font-bold disabled:opacity-60 cursor-pointer transition-colors"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 text-[#E5BD67] ${enablingPush ? 'animate-spin' : ''}`} />
+                        <span>{enablingPush ? 'جاري إعادة الربط...' : 'إعادة ربط إشعارات الخلفية'}</span>
+                      </button>
+                    </div>
+                  )}
+
                   {showSoundSettings && (
-                    <div className="px-3.5 pb-3 pt-1 border-b border-[#E5E1D8] bg-[#FAF8F3]/60">
+                    <div className="px-3.5 pb-3 pt-1 border-b border-[#E5E1D8] bg-[#FAF8F3]/60 space-y-2">
                       <NotificationSoundControls
                         soundMode={soundMode}
                         customAudioMeta={customAudioMeta}
@@ -2077,6 +2130,54 @@ export default function App() {
                         onUploadCustomAudio={handleUploadCustomAudio}
                         onClearCustomAudio={handleClearCustomAudio}
                       />
+                      <div className="pt-2 border-t border-[#E5E1D8] space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] font-bold text-[#132238]">
+                          <span>إشعارات الخلفية (والتطبيق مغلق)</span>
+                          <span
+                            className={`text-[10px] font-bold ${
+                              bgPushConnected ? 'text-emerald-700' : 'text-amber-700'
+                            }`}
+                          >
+                            {bgPushConnected ? 'مربوطة' : 'غير مربوطة'}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            disabled={enablingPush}
+                            onClick={() => void handleEnableOsNotifications(false)}
+                            className="px-2 py-1.5 rounded-lg border border-[#D8D3C8] bg-white hover:border-[#132238] text-[11px] font-semibold text-[#132238] disabled:opacity-60 cursor-pointer"
+                          >
+                            {enablingPush ? 'جاري الربط...' : 'إعادة ربط الجهاز'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={testingBgPush}
+                            onClick={async () => {
+                              setTestingBgPush(true);
+                              setBgPushNotice('سيصل إشعار تجريبي خلال 5 ثوانٍ — أغلق التطبيق الآن للتأكد.');
+                              try {
+                                const res = await sendTestOsNotification(systemBrandingRef.current, 5);
+                                setBgPushConnected(res.subscribed);
+                                if (res.sentViaPush) {
+                                  setBgPushNotice('تم إرسال إشعار الخلفية بنجاح إلى هاتفك.');
+                                } else if (res.reason) {
+                                  setBgPushNotice(res.reason);
+                                }
+                              } finally {
+                                setTestingBgPush(false);
+                              }
+                            }}
+                            className="px-2 py-1.5 rounded-lg bg-[#132238] hover:bg-[#1C3150] text-[11px] font-bold text-white disabled:opacity-60 cursor-pointer"
+                          >
+                            {testingBgPush ? 'جاري الإرسال...' : 'اختبار بعد 5 ثوانٍ'}
+                          </button>
+                        </div>
+                        <div className="text-[10px] text-slate-600 leading-relaxed">
+                          {bgPushNotice ||
+                            'إن تأخرت الإشعارات والتطبيق مغلق، أوقف وضع توفير البطارية للمتصفح وفعّل الإشعارات من إعدادات الهاتف.'}
+                        </div>
+                      </div>
                     </div>
                   )}
 

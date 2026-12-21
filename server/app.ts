@@ -333,9 +333,69 @@ async function getChatAvatarSettings(): Promise<{ group_avatar_url: string | nul
   };
 }
 
+function truncateUtf8(str: string, maxBytes: number): string {
+  if (!str) return '';
+  if (Buffer.byteLength(str, 'utf8') <= maxBytes) return str;
+  let out = '';
+  let used = 0;
+  for (const ch of str) {
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (used + chBytes + 3 > maxBytes) {
+      return `${out}...`;
+    }
+    out += ch;
+    used += chBytes;
+  }
+  return out;
+}
+
+function buildWebPushPayload(
+  notification: LiveNotification,
+  systemName: string,
+  resolvedIcon: string,
+  resolvedBadge: string,
+  hasCustomBadge: boolean,
+  pushEventId?: string
+): string {
+  const safeBase = {
+    ...notification,
+    pushEventId: pushEventId || notification.id,
+    brandName: truncateUtf8(systemName, 140),
+    title: truncateUtf8(String(notification.title || systemName), 220),
+    message: truncateUtf8(String(notification.message || ''), 1400),
+    icon: resolvedIcon,
+    badge: resolvedBadge,
+    hasCustomBadge,
+  };
+  let serialized = JSON.stringify(safeBase);
+  if (Buffer.byteLength(serialized, 'utf8') > 3400) {
+    safeBase.message = truncateUtf8(safeBase.message, 500);
+    safeBase.title = truncateUtf8(safeBase.title, 140);
+    serialized = JSON.stringify(safeBase);
+  }
+  if (Buffer.byteLength(serialized, 'utf8') > 3600) {
+    serialized = JSON.stringify({
+      id: safeBase.id,
+      pushEventId: safeBase.pushEventId,
+      kind: safeBase.kind,
+      title: truncateUtf8(safeBase.title, 120),
+      message: truncateUtf8(safeBase.message, 280),
+      peer_id: safeBase.peer_id ?? null,
+      ref_id: safeBase.ref_id ?? null,
+      created_at: safeBase.created_at,
+      brandName: truncateUtf8(systemName, 100),
+      icon: '/pwa-192x192.png',
+      badge: '/notif-badge.png',
+      hasCustomBadge: false,
+    });
+  }
+  return serialized;
+}
+
 async function dispatchWebPush(
   notification: LiveNotification,
-  filterFn: (meta: RealtimeClientMeta) => boolean
+  filterFn: (meta: RealtimeClientMeta) => boolean,
+  options?: { pushEventId?: string }
 ): Promise<{ sent: number; total: number; errors: string[] }> {
   const vapid = await ensureVapidKeys();
   const subs = await dbAll<{
@@ -365,13 +425,14 @@ async function dispatchWebPush(
         ? systemLogoBadge
         : '/notif-badge.png'
       : '/notif-badge.png';
-  const payloadStr = JSON.stringify({
-    ...notification,
-    brandName: systemName,
-    icon: resolvedIcon,
-    badge: resolvedBadge,
-    hasCustomBadge: Boolean(systemLogo && systemLogoBadge && systemLogoBadge.length > 0),
-  });
+  const payloadStr = buildWebPushPayload(
+    notification,
+    systemName,
+    resolvedIcon,
+    resolvedBadge,
+    Boolean(systemLogo && systemLogoBadge && systemLogoBadge.length > 0),
+    options?.pushEventId
+  );
   let sent = 0;
   const errors: string[] = [];
 
@@ -402,18 +463,18 @@ async function dispatchWebPush(
             : 0;
         const bodyMsg =
           typeof err === 'object' && err !== null && 'body' in err
-            ? String((err as { body?: string }).body || '').slice(0, 120)
+            ? String((err as { body?: string }).body || '').slice(0, 140)
             : err instanceof Error
               ? err.message
               : 'push_error';
         errors.push(`${statusCode || 'ERR'}: ${bodyMsg}`);
-        if (
-          statusCode === 401 ||
-          statusCode === 403 ||
+        console.error(`[web-push] sub=${sub.id} user=${sub.user_id} status=${statusCode} err=${bodyMsg}`);
+        const isPermanentFailure =
           statusCode === 404 ||
           statusCode === 410 ||
-          (statusCode === 400 && /vapid|mismatch|unsubscribed/i.test(bodyMsg))
-        ) {
+          ((statusCode === 400 || statusCode === 401 || statusCode === 403) &&
+            /vapid|mismatch|unsubscribed|expired|invalid.*registration|not.*registered/i.test(bodyMsg));
+        if (isPermanentFailure) {
           await dbRun('DELETE FROM push_subscriptions WHERE id = ?', [sub.id]);
         }
       }
@@ -425,12 +486,16 @@ async function dispatchWebPush(
 
 async function sendNotification(
   notification: LiveNotification,
-  filterFn: (meta: RealtimeClientMeta) => boolean
+  filterFn: (meta: RealtimeClientMeta) => boolean,
+  options?: { pushEventId?: string }
 ): Promise<void> {
   realtimeHooks.sendWsNotification?.(notification, filterFn);
   await Promise.race([
-    dispatchWebPush(notification, filterFn).catch(() => ({ sent: 0, total: 0, errors: [] })),
-    new Promise<void>((resolve) => setTimeout(resolve, 5000)),
+    dispatchWebPush(notification, filterFn, options).catch((err) => {
+      console.error('[web-push] dispatch failed:', err instanceof Error ? err.message : err);
+      return { sent: 0, total: 0, errors: [] };
+    }),
+    new Promise<void>((resolve) => setTimeout(resolve, 6500)),
   ]);
 }
 
@@ -1202,7 +1267,8 @@ export function createExpressApp(): express.Express {
             created_at: now,
             ref_id: productId,
           },
-          (m) => m.role === 'SUPER_ADMIN' || m.role === 'ADMIN'
+          (m) => m.role === 'SUPER_ADMIN' || m.role === 'ADMIN',
+          { pushEventId: `active-low-${productId}-${Date.now()}` }
         );
       }
 
@@ -1314,7 +1380,8 @@ export function createExpressApp(): express.Express {
             created_at: now,
             ref_id: productId,
           },
-          (m) => m.role === 'SUPER_ADMIN' || m.role === 'ADMIN'
+          (m) => m.role === 'SUPER_ADMIN' || m.role === 'ADMIN',
+          { pushEventId: `active-low-${productId}-${Date.now()}` }
         );
       }
 
@@ -1490,18 +1557,22 @@ export function createExpressApp(): express.Express {
         return { invoiceId: invId, invoiceNumber: nextInvNumber, validatedItems: itemsOut };
       });
 
+      const lowStockTasks: Promise<void>[] = [];
       for (const item of validatedItems) {
         if (item.newStock <= item.lowStockAlert) {
-          await sendNotification(
-            {
-              id: `active-low-${item.productId}`,
-              kind: 'LOW_STOCK',
-              title: 'تنبيه انخفاض المخزون',
-              message: `الصنف "${item.productName}" وصل رصيده إلى ${item.newStock} قطعة (حد التنبيه: ${item.lowStockAlert})`,
-              created_at: now,
-              ref_id: item.productId,
-            },
-            (m) => m.role === 'SUPER_ADMIN' || m.role === 'ADMIN'
+          lowStockTasks.push(
+            sendNotification(
+              {
+                id: `active-low-${item.productId}`,
+                kind: 'LOW_STOCK',
+                title: 'تنبيه انخفاض المخزون',
+                message: `الصنف "${item.productName}" وصل رصيده إلى ${item.newStock} قطعة (حد التنبيه: ${item.lowStockAlert})`,
+                created_at: now,
+                ref_id: item.productId,
+              },
+              (m) => m.role === 'SUPER_ADMIN' || m.role === 'ADMIN',
+              { pushEventId: `active-low-${item.productId}-${invoiceId}` }
+            )
           );
         }
       }
@@ -1521,7 +1592,10 @@ export function createExpressApp(): express.Express {
         refId: invoiceId,
         createdAt: now,
       });
-      await sendNotification(saleNotif, (m) => m.userId !== actor.id);
+      await Promise.all([
+        sendNotification(saleNotif, (m) => m.userId !== actor.id),
+        ...lowStockTasks,
+      ]);
 
       broadcastSync(['invoices', 'products', 'dashboard', 'stocktaking', 'reports', 'alerts']);
       const createdInvoice = (await listInvoices(actor.role, actor.id)).find((inv) => inv.id === invoiceId) ?? null;
@@ -1889,20 +1963,6 @@ export function createExpressApp(): express.Express {
         return { damageLogId: dmgId, product: prod, newStock: nextStock };
       });
 
-      if (newStock <= Number(product.low_stock_alert)) {
-        await sendNotification(
-          {
-            id: `active-low-${product.id}`,
-            kind: 'LOW_STOCK',
-            title: 'تنبيه انخفاض المخزون',
-            message: `الصنف "${product.name}" رصيده الحالي (${newStock}) وصل للحد الأدنى للتنبيه`,
-            created_at: now,
-            ref_id: product.id,
-          },
-          (m) => m.role === 'SUPER_ADMIN' || m.role === 'ADMIN'
-        );
-      }
-
       const dmgNotif = await insertActivityNotification({
         kind: 'DAMAGE',
         title: 'تم تسجيل قطعة تالفة / هالكة',
@@ -1912,7 +1972,24 @@ export function createExpressApp(): express.Express {
         refId: damageLogId,
         createdAt: now,
       });
-      await sendNotification(dmgNotif, (m) => m.userId !== actor.id);
+      const notifyTasks: Promise<void>[] = [sendNotification(dmgNotif, (m) => m.userId !== actor.id)];
+      if (newStock <= Number(product.low_stock_alert)) {
+        notifyTasks.push(
+          sendNotification(
+            {
+              id: `active-low-${product.id}`,
+              kind: 'LOW_STOCK',
+              title: 'تنبيه انخفاض المخزون',
+              message: `الصنف "${product.name}" رصيده الحالي (${newStock}) وصل للحد الأدنى للتنبيه`,
+              created_at: now,
+              ref_id: product.id,
+            },
+            (m) => m.role === 'SUPER_ADMIN' || m.role === 'ADMIN',
+            { pushEventId: `active-low-${product.id}-dmg-${damageLogId}` }
+          )
+        );
+      }
+      await Promise.all(notifyTasks);
 
       broadcastSync(['damage', 'products', 'dashboard', 'stocktaking', 'alerts']);
       res.status(201).json({ recorded: true, id: damageLogId });
@@ -3618,16 +3695,59 @@ export function createExpressApp(): express.Express {
     })
   );
 
+  // Allows a background Service Worker to rotate an expiring push endpoint in place without storing user tokens.
+  app.post(
+    '/api/push/rotate',
+    asyncHandler(async (req: AuthedRequest, res: Response) => {
+      const oldEndpoint = String(req.body?.oldEndpoint ?? '').trim();
+      const endpoint = String(req.body?.endpoint ?? '').trim();
+      const p256dh = String(req.body?.keys?.p256dh ?? '').trim();
+      const authKey = String(req.body?.keys?.auth ?? '').trim();
+      if (!oldEndpoint || !endpoint || !p256dh || !authKey) {
+        res.status(400).json({ error: 'بيانات تحديث اشتراك الإشعارات غير مكتملة' });
+        return;
+      }
+      const existing = await dbGet<{ id: number }>(
+        'SELECT id FROM push_subscriptions WHERE endpoint = ?',
+        [oldEndpoint]
+      );
+      if (!existing) {
+        res.status(404).json({ rotated: false });
+        return;
+      }
+      const now = new Date().toISOString();
+      if (endpoint !== oldEndpoint) {
+        await dbRun('DELETE FROM push_subscriptions WHERE endpoint = ? AND id != ?', [endpoint, existing.id]);
+      }
+      await dbRun(
+        `UPDATE push_subscriptions
+         SET endpoint = ?, p256dh = ?, auth = ?, updated_at = ?
+         WHERE id = ?`,
+        [endpoint, p256dh, authKey, now, existing.id]
+      );
+      res.json({ rotated: true });
+    })
+  );
+
   app.get(
     '/api/push/status',
     requireAuth,
     asyncHandler(async (req: AuthedRequest, res: Response) => {
       const actor = req.authUser!;
+      const endpoint = typeof req.query.endpoint === 'string' ? req.query.endpoint.trim() : '';
       const row = await dbGet<{ cnt: number }>(
         'SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE user_id = ?',
         [actor.id]
       );
-      res.json({ subscriptionsCount: Number(row?.cnt ?? 0) });
+      let thisDeviceRegistered = false;
+      if (endpoint) {
+        const match = await dbGet<{ id: number }>(
+          'SELECT id FROM push_subscriptions WHERE user_id = ? AND endpoint = ?',
+          [actor.id, endpoint]
+        );
+        thisDeviceRegistered = Boolean(match);
+      }
+      res.json({ subscriptionsCount: Number(row?.cnt ?? 0), thisDeviceRegistered });
     })
   );
 

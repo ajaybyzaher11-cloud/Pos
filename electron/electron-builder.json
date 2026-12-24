@@ -2,10 +2,18 @@
   "$schema": "https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/scheme.json",
   "appId": "com.pos.bazaar.desktop",
   "productName": "نظام إدارة المبيعات والمخزون",
+  "executableName": "POS-Desktop",
   "copyright": "Copyright © 2026",
+  "electronVersion": "45.8.2",
   "extraMetadata": {
     "name": "pos-desktop-app",
     "version": "1.0.0",
+    "description": "نظام إدارة المبيعات والمخزون - نسخة سطح المكتب",
+    "homepage": "https://github.com/ajaybyzaher11-cloud/Pos",
+    "author": {
+      "name": "POS Team",
+      "email": "ajaybyzaher11@gmail.com"
+    },
     "main": "electron/main.mjs"
   },
   "directories": {
@@ -13,6 +21,7 @@
   },
   "files": [
     "dist/**/*",
+    "!dist/assets/aistudio/**/*",
     "electron/main.mjs",
     "electron/preload.cjs",
     "electron/server-config.html",

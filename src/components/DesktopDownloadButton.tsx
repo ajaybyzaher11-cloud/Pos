@@ -328,6 +328,15 @@ export const DesktopDownloadButton: React.FC<DesktopDownloadButtonProps> = ({
                         </a>
                       );
                     })}
+
+                    <div className="p-3.5 rounded-xl bg-[#FAF8F3] border border-[#E5E1D8] text-[11px] text-slate-700 leading-relaxed space-y-1">
+                      <p>
+                        <strong className="text-[#132238]">ربط بياناتك السحابية:</strong> يعمل البرنامج محلياً بدون إنترنت، أو يمكنك ربطه بنسختك السحابية من القائمة العلوية: <strong className="text-[#132238]">ملف ← إعدادات الاتصال بالخادم</strong>.
+                      </p>
+                      <p>
+                        <strong className="text-[#132238]">ملاحظة ويندوز:</strong> إذا ظهرت رسالة حماية ويندوز عند التثبيت، اضغط «معلومات إضافية» ثم «تشغيل على أي حال».
+                      </p>
+                    </div>
                   </div>
                 ) : (
                   <div className="p-4 rounded-xl bg-[#FAF8F3] border border-[#E5E1D8] space-y-2">

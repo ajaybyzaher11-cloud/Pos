@@ -2989,6 +2989,165 @@ export function createExpressApp(): express.Express {
     });
   });
 
+  type DesktopAssetInfo = {
+    url: string;
+    name: string;
+    size: number | null;
+  };
+
+  type DesktopLatestPayload = {
+    available: boolean;
+    version: string | null;
+    publishedAt: string | null;
+    releasesUrl: string;
+    assets: {
+      win: DesktopAssetInfo | null;
+      winPortable: DesktopAssetInfo | null;
+      mac: DesktopAssetInfo | null;
+      linux: DesktopAssetInfo | null;
+    };
+  };
+
+  let desktopReleaseCache: { payload: DesktopLatestPayload; expiresAt: number } | null = null;
+
+  const sanitizeDownloadUrl = (raw: string | undefined): string | null => {
+    const trimmed = raw?.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.toString();
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  app.get('/api/desktop/latest', async (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    const now = Date.now();
+    if (desktopReleaseCache && desktopReleaseCache.expiresAt > now) {
+      res.json(desktopReleaseCache.payload);
+      return;
+    }
+
+    const rawRepo = process.env.DESKTOP_RELEASE_REPO?.trim() || 'ajaybyzaher11-cloud/Pos';
+    const repo = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(rawRepo) ? rawRepo : 'ajaybyzaher11-cloud/Pos';
+    const releasesUrl =
+      sanitizeDownloadUrl(process.env.DESKTOP_RELEASES_PAGE_URL) || `https://github.com/${repo}/releases`;
+
+    const envWin = sanitizeDownloadUrl(process.env.DESKTOP_DOWNLOAD_URL_WIN);
+    const envWinPortable = sanitizeDownloadUrl(process.env.DESKTOP_DOWNLOAD_URL_WIN_PORTABLE);
+    const envMac = sanitizeDownloadUrl(process.env.DESKTOP_DOWNLOAD_URL_MAC);
+    const envLinux = sanitizeDownloadUrl(process.env.DESKTOP_DOWNLOAD_URL_LINUX);
+
+    const payload: DesktopLatestPayload = {
+      available: false,
+      version: null,
+      publishedAt: null,
+      releasesUrl,
+      assets: {
+        win: envWin ? { url: envWin, name: 'Windows Installer', size: null } : null,
+        winPortable: envWinPortable ? { url: envWinPortable, name: 'Windows Portable', size: null } : null,
+        mac: envMac ? { url: envMac, name: 'macOS Installer', size: null } : null,
+        linux: envLinux ? { url: envLinux, name: 'Linux AppImage', size: null } : null,
+      },
+    };
+
+    const hasAllEnvOverrides = Boolean(
+      payload.assets.win && payload.assets.mac && payload.assets.linux
+    );
+
+    if (!hasAllEnvOverrides) {
+      try {
+        const ghHeaders: Record<string, string> = {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'POS-Desktop-Checker',
+        };
+        if (process.env.GITHUB_TOKEN?.trim()) {
+          ghHeaders.Authorization = `Bearer ${process.env.GITHUB_TOKEN.trim()}`;
+        }
+        const response = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+          headers: ghHeaders,
+          signal: AbortSignal.timeout(4500),
+        });
+
+        if (response.ok) {
+          const data = (await response.json()) as {
+            tag_name?: string;
+            published_at?: string;
+            html_url?: string;
+            assets?: Array<{
+              name?: string;
+              browser_download_url?: string;
+              size?: number;
+            }>;
+          };
+
+          if (typeof data.tag_name === 'string' && data.tag_name.trim()) {
+            payload.version = data.tag_name.trim();
+          }
+          if (typeof data.published_at === 'string' && data.published_at.trim()) {
+            payload.publishedAt = data.published_at.trim();
+          }
+          const validReleasePage = sanitizeDownloadUrl(data.html_url);
+          if (validReleasePage) {
+            payload.releasesUrl = validReleasePage;
+          }
+
+          const rawAssets = Array.isArray(data.assets)
+            ? data.assets
+                .filter((a) => typeof a?.name === 'string' && sanitizeDownloadUrl(a?.browser_download_url))
+                .map((a) => ({
+                  name: a.name!.trim(),
+                  url: sanitizeDownloadUrl(a.browser_download_url)!,
+                  size: typeof a.size === 'number' && Number.isFinite(a.size) ? a.size : null,
+                }))
+            : [];
+
+          if (!payload.assets.win) {
+            payload.assets.win =
+              rawAssets.find((a) => /\.exe$/i.test(a.name) && /setup|installer/i.test(a.name)) ||
+              rawAssets.find((a) => /\.exe$/i.test(a.name) && !/portable/i.test(a.name)) ||
+              null;
+          }
+          if (!payload.assets.winPortable) {
+            const portable = rawAssets.find((a) => /\.exe$/i.test(a.name) && /portable/i.test(a.name)) || null;
+            if (portable && portable.url !== payload.assets.win?.url) {
+              payload.assets.winPortable = portable;
+            }
+          }
+          if (!payload.assets.mac) {
+            payload.assets.mac =
+              rawAssets.find((a) => /\.dmg$/i.test(a.name)) ||
+              rawAssets.find((a) => /\.zip$/i.test(a.name) && /mac|darwin|arm64|x64/i.test(a.name)) ||
+              null;
+          }
+          if (!payload.assets.linux) {
+            payload.assets.linux =
+              rawAssets.find((a) => /\.appimage$/i.test(a.name)) ||
+              rawAssets.find((a) => /\.deb$/i.test(a.name)) ||
+              null;
+          }
+        }
+      } catch {
+        // Ignore transient network errors and return graceful unavailable state
+      }
+    }
+
+    payload.available = Boolean(
+      payload.assets.win || payload.assets.winPortable || payload.assets.mac || payload.assets.linux
+    );
+
+    desktopReleaseCache = {
+      payload,
+      expiresAt: now + (payload.available ? 5 * 60 * 1000 : 60 * 1000),
+    };
+
+    res.json(payload);
+  });
+
   const sendDynamicManifest = asyncHandler(async (_req: Request, res: Response) => {
     let sys: SystemSettings = {
       system_name: DEFAULT_SYSTEM_NAME,

@@ -40,6 +40,7 @@ import { InvoicesReturnsDamageView } from './components/InvoicesReturnsDamageVie
 import { NotesAndChatView } from './components/NotesAndChatView.tsx';
 import { OfflineBanner, OfflineScreen } from './components/OfflineOverlay.tsx';
 import { PosView } from './components/PosView.tsx';
+import { DesktopDownloadButton } from './components/DesktopDownloadButton.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
 import { SuppliersView } from './components/SuppliersView.tsx';
@@ -1830,6 +1831,7 @@ export default function App() {
             </div>
           </button>
           <PWAInstallButton variant="sidebar" systemName={systemSettings.system_name} />
+          <DesktopDownloadButton variant="sidebar" systemName={systemSettings.system_name} />
           <button
             type="button"
             onClick={() => handleLogout()}
@@ -1916,6 +1918,7 @@ export default function App() {
                 </div>
               </button>
               <PWAInstallButton variant="sidebar" systemName={systemSettings.system_name} />
+              <DesktopDownloadButton variant="sidebar" systemName={systemSettings.system_name} />
               <button
                 type="button"
                 onClick={() => handleLogout()}
@@ -2013,6 +2016,7 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <DesktopDownloadButton variant="header" systemName={systemSettings.system_name} />
             <PWAInstallButton variant="header" systemName={systemSettings.system_name} />
 
             {isAdmin && activeTab !== 'pos' && (

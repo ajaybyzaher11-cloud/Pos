@@ -3,6 +3,7 @@ import { AlertTriangle, Database, Lock, RefreshCw, ShieldCheck, Store, User } fr
 import { apiFetch, setAuthToken } from '../api.ts';
 import { unlockNotificationAudio } from '../utils/notificationSound.ts';
 import { BrandLogo } from './BrandLogo.tsx';
+import { DesktopDownloadButton } from './DesktopDownloadButton.tsx';
 import type { PublicUser } from '../types.ts';
 
 interface AuthScreenProps {
@@ -241,6 +242,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </button>
           </form>
         )}
+
+        <DesktopDownloadButton variant="auth" systemName={systemName} />
       </div>
     </div>
   );

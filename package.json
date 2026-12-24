@@ -8,8 +8,15 @@
     "start": "node server.ts",
     "build": "vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "clean": "rm -rf dist server.js release electron/dist-server",
+    "lint": "tsc --noEmit",
+    "desktop:install": "npm --prefix electron install",
+    "desktop:build-server": "node electron/build-server.mjs",
+    "desktop:dev": "npm run build && npm run desktop:build-server && npm --prefix electron exec -- electron ..",
+    "desktop:pack": "npm run build && npm run desktop:build-server && npm --prefix electron exec -- electron-builder --projectDir .. --config ../electron/electron-builder.json",
+    "desktop:win": "npm run build && npm run desktop:build-server && npm --prefix electron exec -- electron-builder --projectDir .. --config ../electron/electron-builder.json --win",
+    "desktop:mac": "npm run build && npm run desktop:build-server && npm --prefix electron exec -- electron-builder --projectDir .. --config ../electron/electron-builder.json --mac",
+    "desktop:linux": "npm run build && npm run desktop:build-server && npm --prefix electron exec -- electron-builder --projectDir .. --config ../electron/electron-builder.json --linux"
   },
   "engines": {
     "node": "22.x"

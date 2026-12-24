@@ -98,6 +98,10 @@ export function sqlRound2(expr: string): string {
 }
 
 function getBaseDataDir(): string {
+  const customDir = process.env.DATA_DIR?.trim();
+  if (customDir) {
+    return path.resolve(customDir);
+  }
   if (isVercelRuntime()) {
     return path.join('/tmp', 'cleopatra_bazaar_data');
   }

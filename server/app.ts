@@ -2899,11 +2899,18 @@ export function createExpressApp(): express.Express {
         }
       }
 
-      const fallbackPath = path.resolve(process.cwd(), 'public', 'pwa-192x192.png');
-      if (fs.existsSync(fallbackPath)) {
-        res.setHeader('Content-Type', 'image/png');
-        res.sendFile(fallbackPath);
-        return;
+      const distDir = process.env.DIST_DIR?.trim();
+      const fallbackCandidates = [
+        ...(distDir ? [path.resolve(distDir, 'pwa-192x192.png')] : []),
+        path.resolve(process.cwd(), 'public', 'pwa-192x192.png'),
+        path.resolve(process.cwd(), 'dist', 'pwa-192x192.png'),
+      ];
+      for (const fallbackPath of fallbackCandidates) {
+        if (fs.existsSync(fallbackPath)) {
+          res.setHeader('Content-Type', 'image/png');
+          res.sendFile(fallbackPath);
+          return;
+        }
       }
       res.redirect(307, '/pwa-192x192.png');
     })
@@ -2960,7 +2967,8 @@ export function createExpressApp(): express.Express {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     try {
-      const versionFile = path.resolve(process.cwd(), 'dist', 'app-version.json');
+      const distDir = process.env.DIST_DIR?.trim() || path.resolve(process.cwd(), 'dist');
+      const versionFile = path.resolve(distDir, 'app-version.json');
       if (fs.existsSync(versionFile)) {
         const raw = fs.readFileSync(versionFile, 'utf8');
         const parsed = JSON.parse(raw) as { buildId?: string; version?: string; builtAt?: string };

@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>إعدادات الاتصال بالخادم</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
+      }
+      body {
+        margin: 0;
+        padding: 20px;
+        background: #f6f5f0;
+        color: #132238;
+      }
+      .card {
+        background: #ffffff;
+        border: 1px solid #e5e1d8;
+        border-radius: 16px;
+        padding: 20px;
+        box-shadow: 0 8px 24px rgba(19, 34, 56, 0.08);
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 18px;
+        font-weight: 800;
+        color: #132238;
+      }
+      p.sub {
+        margin: 0 0 16px;
+        font-size: 12px;
+        color: #64748b;
+        line-height: 1.6;
+      }
+      .option {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        padding: 12px;
+        border: 1.5px solid #e5e1d8;
+        border-radius: 12px;
+        margin-bottom: 10px;
+        cursor: pointer;
+        background: #faf8f3;
+        transition: border-color 0.15s, background 0.15s;
+      }
+      .option.active {
+        border-color: #132238;
+        background: #ffffff;
+      }
+      .option input[type='radio'] {
+        margin-top: 3px;
+        accent-color: #132238;
+      }
+      .option-title {
+        font-size: 13px;
+        font-weight: 700;
+        color: #132238;
+        margin-bottom: 3px;
+      }
+      .option-desc {
+        font-size: 11px;
+        color: #475569;
+        line-height: 1.5;
+      }
+      .field {
+        margin-top: 10px;
+      }
+      label.field-label {
+        display: block;
+        font-size: 12px;
+        font-weight: 700;
+        margin-bottom: 6px;
+        color: #132238;
+      }
+      input[type='url'] {
+        width: 100%;
+        padding: 10px 12px;
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        font-size: 13px;
+        direction: ltr;
+        text-align: left;
+        outline: none;
+      }
+      input[type='url']:focus {
+        border-color: #c89b3c;
+        box-shadow: 0 0 0 2px rgba(200, 155, 60, 0.2);
+      }
+      .data-path {
+        margin-top: 12px;
+        padding: 9px 12px;
+        border-radius: 10px;
+        background: #faf8f3;
+        border: 1px solid #e5e1d8;
+        font-size: 11px;
+        color: #475569;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .data-path span {
+        direction: ltr;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .link-btn {
+        border: none;
+        background: transparent;
+        color: #9a7222;
+        font-weight: 700;
+        font-size: 11px;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      .error {
+        margin-top: 10px;
+        padding: 8px 12px;
+        border-radius: 8px;
+        background: #fef2f2;
+        border: 1px solid #fecaca;
+        color: #b91c1c;
+        font-size: 12px;
+        display: none;
+      }
+      .actions {
+        display: flex;
+        gap: 10px;
+        margin-top: 18px;
+      }
+      button.primary {
+        flex: 1;
+        padding: 11px 14px;
+        border: none;
+        border-radius: 10px;
+        background: #132238;
+        color: #ffffff;
+        font-size: 13px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      button.primary:hover {
+        background: #1c3150;
+      }
+      button.secondary {
+        padding: 11px 16px;
+        border: 1px solid #d8d3c8;
+        border-radius: 10px;
+        background: #ffffff;
+        color: #132238;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>إعدادات الاتصال وتشغيل التطبيق</h1>
+      <p class="sub">
+        اختر طريقة التشغيل المناسبة لهذا الحاسوب. يمكنك التبديل في أي وقت مع الاحتفاظ بجميع بياناتك المحلية.
+      </p>
+
+      <label class="option active" id="opt-local">
+        <input type="radio" name="mode" value="local" checked />
+        <div>
+          <div class="option-title">تشغيل محلي مستقل (بدون إنترنت)</div>
+          <div class="option-desc">
+            يعمل مباشرة على هذا الجهاز ويحفظ جميع الفواتير والمخزون والحسابات محلياً في مجلد بيانات البرنامج.
+          </div>
+        </div>
+      </label>
+
+      <label class="option" id="opt-remote">
+        <input type="radio" name="mode" value="remote" />
+        <div>
+          <div class="option-title">الاتصال بالخادم السحابي (مزامنة الهواتف والفروع)</div>
+          <div class="option-desc">
+            يتصل برابط النسخة المنشورة على الإنترنت لمشاركة نفس البيانات والمحادثات والفواتير لحظياً مع الهواتف.
+          </div>
+        </div>
+      </label>
+
+      <div class="field" id="remote-field" style="display: none">
+        <label class="field-label" for="remote-url">رابط النظام السحابي</label>
+        <input id="remote-url" type="url" placeholder="https://your-app.vercel.app" />
+      </div>
+
+      <div class="data-path">
+        <span id="data-dir-text">...</span>
+        <button type="button" class="link-btn" id="open-data-btn">فتح مجلد البيانات</button>
+      </div>
+
+      <div class="error" id="error-box"></div>
+
+      <div class="actions">
+        <button type="button" class="primary" id="save-btn">حفظ وإعادة التشغيل</button>
+        <button type="button" class="secondary" id="cancel-btn">إلغاء</button>
+      </div>
+    </div>
+
+    <script>
+      const optLocal = document.getElementById('opt-local');
+      const optRemote = document.getElementById('opt-remote');
+      const remoteField = document.getElementById('remote-field');
+      const remoteUrlInput = document.getElementById('remote-url');
+      const dataDirText = document.getElementById('data-dir-text');
+      const errorBox = document.getElementById('error-box');
+      const saveBtn = document.getElementById('save-btn');
+      const cancelBtn = document.getElementById('cancel-btn');
+      const openDataBtn = document.getElementById('open-data-btn');
+
+      function syncUi(mode) {
+        optLocal.classList.toggle('active', mode === 'local');
+        optRemote.classList.toggle('active', mode === 'remote');
+        remoteField.style.display = mode === 'remote' ? 'block' : 'none';
+        errorBox.style.display = 'none';
+      }
+
+      document.querySelectorAll('input[name="mode"]').forEach((el) => {
+        el.addEventListener('change', () => syncUi(el.value));
+      });
+
+      window.desktopConfig.getConfig().then((cfg) => {
+        const mode = cfg.mode === 'remote' ? 'remote' : 'local';
+        const radio = document.querySelector(`input[name="mode"][value="${mode}"]`);
+        if (radio) radio.checked = true;
+        remoteUrlInput.value = cfg.remoteUrl || '';
+        dataDirText.textContent = cfg.dataDir || '';
+        syncUi(mode);
+      });
+
+      openDataBtn.addEventListener('click', () => {
+        window.desktopConfig.openDataFolder();
+      });
+
+      cancelBtn.addEventListener('click', () => {
+        window.desktopConfig.closeSettings();
+      });
+
+      saveBtn.addEventListener('click', async () => {
+        errorBox.style.display = 'none';
+        const selected = document.querySelector('input[name="mode"]:checked')?.value || 'local';
+        const remoteUrl = remoteUrlInput.value.trim();
+
+        if (selected === 'remote') {
+          try {
+            const parsed = new URL(remoteUrl);
+            if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+              throw new Error('bad protocol');
+            }
+          } catch {
+            errorBox.textContent = 'يرجى إدخال رابط صحيح يبدأ بـ https:// أو http://';
+            errorBox.style.display = 'block';
+            return;
+          }
+        }
+
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'جاري الحفظ...';
+        try {
+          await window.desktopConfig.saveConfig({ mode: selected, remoteUrl });
+        } catch (err) {
+          errorBox.textContent = (err && err.message) || 'تعذر حفظ الإعدادات';
+          errorBox.style.display = 'block';
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'حفظ وإعادة التشغيل';
+        }
+      });
+    </script>
+  </body>
+</html>

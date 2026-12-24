@@ -1,0 +1,10 @@
+{
+  "name": "pos-desktop",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Desktop packaging dependencies for the POS & Inventory Management application.",
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  }
+}

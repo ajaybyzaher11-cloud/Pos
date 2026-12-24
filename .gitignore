@@ -12,3 +12,6 @@ data/
 *.db
 .aistudio/
 public/assets/aistudio/
+release/
+electron/dist-server/
+electron/node_modules/

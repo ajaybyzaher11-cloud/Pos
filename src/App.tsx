@@ -55,6 +55,7 @@ import {
   setActiveBazaarName,
   syncDocumentBrandingMeta,
 } from './utils/branding.ts';
+import { matchesSearch } from './utils/search.ts';
 import { AppUpdateOverlays } from './components/AppUpdateOverlays.tsx';
 import {
   applyAppUpdate,
@@ -1239,24 +1240,26 @@ export default function App() {
   }, [notes, user, isAdmin, unreadAdminNotes.length]);
 
   const searchResults = useMemo(() => {
-    const q = globalSearch.trim().toLowerCase();
+    const q = globalSearch.trim();
     if (!q) return { products: [], invoices: [] };
     const matchedProducts = products
-      .filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          (p.sku && p.sku.toLowerCase().includes(q)) ||
-          (p.barcode && p.barcode.toLowerCase().includes(q))
-      )
-      .slice(0, 5);
+      .filter((p) => matchesSearch(q, p.name, p.sku, p.barcode, p.category || 'عام'))
+      .slice(0, 8);
     const matchedInvoices = invoices
-      .filter(
-        (inv) =>
-          String(inv.invoice_number).includes(q) ||
-          inv.seller_name.toLowerCase().includes(q) ||
-          inv.items.some((it) => it.product_name_snapshot.toLowerCase().includes(q))
+      .filter((inv) =>
+        matchesSearch(
+          q,
+          inv.invoice_number,
+          `#${inv.invoice_number}`,
+          inv.seller_name,
+          inv.currency_name,
+          inv.currency_symbol,
+          inv.status_label,
+          inv.items.map((it) => it.product_name_snapshot),
+          inv.return_reasons
+        )
       )
-      .slice(0, 5);
+      .slice(0, 8);
     return { products: matchedProducts, invoices: matchedInvoices };
   }, [globalSearch, products, invoices]);
 
@@ -1962,9 +1965,20 @@ export default function App() {
               onFocus={() => setSearchFocused(true)}
               onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
               onChange={(e) => setGlobalSearch(e.target.value)}
-              placeholder="بحث عن منتج، كود، أو رقم فاتورة..."
-              className="w-full pr-9 pl-3 py-1.5 bg-[#FAF8F3] border border-[#E5E1D8] rounded-lg text-xs text-[#132238] focus:outline-none focus:border-[#132238]"
+              placeholder="بحث عن منتج، كود، باركود، أو رقم فاتورة..."
+              className="w-full pr-9 pl-8 py-1.5 bg-[#FAF8F3] border border-[#E5E1D8] rounded-lg text-xs text-[#132238] focus:outline-none focus:border-[#132238]"
             />
+            {globalSearch && (
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setGlobalSearch('')}
+                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#132238] p-0.5 cursor-pointer"
+                aria-label="مسح البحث"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
             {searchFocused && globalSearch.trim().length > 0 && (
               <div className="absolute right-0 left-0 mt-1.5 bg-white border border-[#E5E1D8] rounded-xl shadow-lg z-40 overflow-hidden max-h-80 overflow-y-auto">
                 {searchResults.products.length === 0 && searchResults.invoices.length === 0 ? (
@@ -2312,9 +2326,20 @@ export default function App() {
               onFocus={() => setSearchFocused(true)}
               onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
               onChange={(e) => setGlobalSearch(e.target.value)}
-              placeholder="بحث عن منتج، كود، أو رقم فاتورة..."
-              className="w-full pr-9 pl-3 py-2 bg-white border border-[#E5E1D8] rounded-xl text-xs text-[#132238] focus:outline-none focus:border-[#132238]"
+              placeholder="بحث عن منتج، كود، باركود، أو رقم فاتورة..."
+              className="w-full pr-9 pl-8 py-2 bg-white border border-[#E5E1D8] rounded-xl text-xs text-[#132238] focus:outline-none focus:border-[#132238]"
             />
+            {globalSearch && (
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setGlobalSearch('')}
+                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#132238] p-0.5 cursor-pointer"
+                aria-label="مسح البحث"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
             {searchFocused && globalSearch.trim().length > 0 && (
               <div className="absolute right-0 left-0 mt-1.5 bg-white border border-[#E5E1D8] rounded-xl shadow-lg z-40 overflow-hidden max-h-72 overflow-y-auto">
                 {searchResults.products.length === 0 && searchResults.invoices.length === 0 ? (

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -16,6 +16,7 @@ import {
 import { apiFetch, formatMoney } from '../api.ts';
 import { printSupplierOrderInvoice, printSupplierStatement } from '../utils/supplierPrint.ts';
 import { SmartNumberInput } from './SmartNumberInput.tsx';
+import { matchesSearch } from '../utils/search.ts';
 import type {
   CategoryItem,
   ProductAdmin,
@@ -108,29 +109,35 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({
     return Array.from(set);
   }, [categories]);
 
+  useEffect(() => {
+    if (supplierFilter !== 'ALL' && !suppliers.some((s) => String(s.id) === supplierFilter)) {
+      setSupplierFilter('ALL');
+    }
+  }, [suppliers, supplierFilter]);
+
   const filteredSuppliers = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return suppliers;
-    return suppliers.filter(
-      (s) =>
-        s.name.toLowerCase().includes(q) ||
-        (s.phone && s.phone.toLowerCase().includes(q)) ||
-        (s.specialty && s.specialty.toLowerCase().includes(q)) ||
-        (s.address && s.address.toLowerCase().includes(q))
+    return suppliers.filter((s) =>
+      matchesSearch(search, s.name, s.phone, s.specialty, s.address, s.notes)
     );
   }, [suppliers, search]);
 
   const filteredOrders = useMemo(() => {
-    const q = search.trim().toLowerCase();
     return orders.filter((o) => {
       if (statusFilter !== 'ALL' && o.status !== statusFilter) return false;
       if (supplierFilter !== 'ALL' && String(o.supplier_id) !== supplierFilter) return false;
-      if (!q) return true;
-      return (
-        o.item_name.toLowerCase().includes(q) ||
-        o.supplier_name.toLowerCase().includes(q) ||
-        (o.category && o.category.toLowerCase().includes(q)) ||
-        (o.notes && o.notes.toLowerCase().includes(q))
+      const statusArabic = o.status === 'RECEIVED' ? 'تم الاستلام مستلمة' : 'تحت الطلب مطلوبة';
+      return matchesSearch(
+        search,
+        o.id,
+        `#${o.id}`,
+        o.item_name,
+        o.supplier_name,
+        o.supplier_phone,
+        o.category,
+        o.notes,
+        o.order_date,
+        o.expected_date,
+        statusArabic
       );
     });
   }, [orders, statusFilter, supplierFilter, search]);
@@ -459,8 +466,18 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="بحث باسم المورد، الهاتف، أو البضاعة..."
-              className="w-full pr-9 pl-3 py-1.5 bg-white border border-[#D8D3C8] rounded-lg text-base sm:text-xs focus:outline-none focus:border-[#132238]"
+              className="w-full pr-9 pl-8 py-1.5 bg-white border border-[#D8D3C8] rounded-lg text-base sm:text-xs focus:outline-none focus:border-[#132238]"
             />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#132238] p-0.5 cursor-pointer"
+                aria-label="مسح البحث"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
 

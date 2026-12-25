@@ -5,8 +5,10 @@ import {
   FileDown,
   Percent,
   Printer,
+  Search,
   Truck,
   UserCheck,
+  X,
 } from 'lucide-react';
 import { apiFetch, formatMoney, formatTimeOnly } from '../api.ts';
 import { ArabicPeriodSelector } from './ArabicPeriodSelector.tsx';
@@ -15,6 +17,7 @@ import { SuperAdminProfitSettlement } from './SuperAdminProfitSettlement.tsx';
 import { getUserRoleDisplay, type DailyCommissionReport, type PublicUser, type ReportPeriodMode } from '../types.ts';
 import { downloadAdminCommissionPdfReport } from '../utils/pdfReport.ts';
 import { printAdminCommissionReport } from '../utils/reportPrint.ts';
+import { matchesSearch } from '../utils/search.ts';
 import { printSupplierOrderInvoice } from '../utils/supplierPrint.ts';
 
 interface ReportsViewProps {
@@ -36,6 +39,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ user, users, syncSigna
   const [selectedYear, setSelectedYear] = useState<string>(currentYearStr);
   const [sellerFilter, setSellerFilter] = useState<string>('');
   const [invoiceSortOrder, setInvoiceSortOrder] = useState<'asc' | 'desc'>('asc');
+  const [reportInvoiceSearch, setReportInvoiceSearch] = useState<string>('');
 
   const [report, setReport] = useState<DailyCommissionReport | null>(null);
   const [loading, setLoading] = useState(false);
@@ -49,6 +53,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ user, users, syncSigna
   const selectedSellerName = sellerFilter
     ? sellersList.find((u) => String(u.id) === sellerFilter)?.name
     : undefined;
+
+  useEffect(() => {
+    if (sellersList.length > 0 && sellerFilter && !sellersList.some((u) => String(u.id) === sellerFilter)) {
+      setSellerFilter('');
+    }
+  }, [sellersList, sellerFilter]);
 
   useEffect(() => {
     let active = true;
@@ -105,14 +115,26 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ user, users, syncSigna
   }, [report]);
 
   const sortedInvoices = useMemo(() => {
-    const list = [...(report?.invoices ?? [])];
+    const list = (report?.invoices ?? []).filter((inv) =>
+      matchesSearch(
+        reportInvoiceSearch,
+        inv.invoice_number,
+        `#${inv.invoice_number}`,
+        inv.seller_name,
+        inv.currency_name,
+        inv.currency_symbol,
+        inv.status_label,
+        inv.items.map((it) => it.product_name_snapshot),
+        inv.return_reasons
+      )
+    );
     list.sort((a, b) =>
       invoiceSortOrder === 'asc'
         ? a.invoice_number - b.invoice_number
         : b.invoice_number - a.invoice_number
     );
     return list;
-  }, [report, invoiceSortOrder]);
+  }, [report, invoiceSortOrder, reportInvoiceSearch]);
 
   const periodDisplayLabel =
     report?.period_label ||
@@ -591,19 +613,57 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ user, users, syncSigna
           <h3 className="text-base font-bold text-[#132238]">
             تفاصيل الفواتير ({periodDisplayLabel})
           </h3>
-          <button
-            type="button"
-            onClick={() => setInvoiceSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
-            className="inline-flex items-center gap-1.5 px-3 py-1 bg-white border border-[#D8D3C8] rounded-lg text-xs font-semibold text-[#132238] cursor-pointer"
-          >
-            <ArrowUpDown className="w-3.5 h-3.5 text-[#C89B3C]" />
-            {invoiceSortOrder === 'asc'
-              ? 'من الأول للآخر (1001 ← ...)'
-              : 'العكس (من الأحدث للأقدم)'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <div className="relative flex-1 sm:w-64">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={reportInvoiceSearch}
+                onChange={(e) => setReportInvoiceSearch(e.target.value)}
+                placeholder="بحث برقم الفاتورة، البائع، الصنف، العملة..."
+                className="w-full pr-8 pl-8 py-1.5 bg-white border border-[#D8D3C8] rounded-lg text-xs text-[#132238] placeholder:text-slate-400 focus:outline-none focus:border-[#132238]"
+              />
+              {reportInvoiceSearch && (
+                <button
+                  type="button"
+                  onClick={() => setReportInvoiceSearch('')}
+                  aria-label="مسح البحث"
+                  className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setInvoiceSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-[#D8D3C8] rounded-lg text-xs font-semibold text-[#132238] cursor-pointer whitespace-nowrap"
+            >
+              <ArrowUpDown className="w-3.5 h-3.5 text-[#C89B3C]" />
+              {invoiceSortOrder === 'asc'
+                ? 'من الأول للآخر (1001 ← ...)'
+                : 'العكس (من الأحدث للأقدم)'}
+            </button>
+          </div>
         </div>
         {sortedInvoices.length === 0 ? (
-          <div className="p-8 text-center text-sm text-slate-500">لا توجد فواتير في هذه الفترة.</div>
+          <div className="p-8 text-center text-sm text-slate-500 space-y-2">
+            <div>
+              {reportInvoiceSearch.trim()
+                ? 'لا توجد فواتير مطابقة لعبارة البحث.'
+                : 'لا توجد فواتير في هذه الفترة.'}
+            </div>
+            {reportInvoiceSearch.trim() && (
+              <button
+                type="button"
+                onClick={() => setReportInvoiceSearch('')}
+                className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#FAF8F3] border border-[#D8D3C8] rounded-lg text-xs font-semibold text-[#132238] hover:bg-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                مسح البحث
+              </button>
+            )}
+          </div>
         ) : (
           <>
             <div className="hidden md:block overflow-x-auto">

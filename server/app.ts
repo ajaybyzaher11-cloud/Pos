@@ -1426,7 +1426,9 @@ export function createExpressApp(): express.Express {
     requireAuth,
     asyncHandler(async (req: AuthedRequest, res: Response) => {
       const actor = req.authUser!;
-      const filterSellerId = req.query.sellerId ? Number(req.query.sellerId) : undefined;
+      const rawSellerId = req.query.sellerId ? Number(req.query.sellerId) : undefined;
+      const filterSellerId =
+        rawSellerId && Number.isFinite(rawSellerId) && rawSellerId > 0 ? Math.floor(rawSellerId) : undefined;
       const invoices = await listInvoices(actor.role, actor.id, filterSellerId);
       res.json({ invoices });
     })
@@ -4035,7 +4037,8 @@ export function createExpressApp(): express.Express {
         ? (rawPeriod as BestSellersPeriod)
         : 'all';
       const category = String(req.query.category ?? 'ALL').trim() || 'ALL';
-      res.json(await buildBestSellersReport(period, category));
+      const search = String(req.query.search ?? '').trim();
+      res.json(await buildBestSellersReport(period, category, search));
     })
   );
 

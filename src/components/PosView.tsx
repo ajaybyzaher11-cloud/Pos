@@ -4,6 +4,7 @@ import { apiFetch, formatMoney } from '../api.ts';
 import { downloadSalesInvoicePdf, printSalesInvoice } from '../utils/invoicePrint.ts';
 import { BarcodeScannerModal } from './BarcodeScannerModal.tsx';
 import { SmartNumberInput } from './SmartNumberInput.tsx';
+import { matchesCategory, matchesSearch, normalizeExactCode } from '../utils/search.ts';
 import type { Invoice, ProductAdmin, ProductSeller, PublicUser } from '../types.ts';
 
 interface PosViewProps {
@@ -126,18 +127,17 @@ export const PosView: React.FC<PosViewProps> = ({
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'ar'));
   }, [products]);
 
+  useEffect(() => {
+    if (categoryFilter !== 'ALL' && !availableCategories.some((c) => matchesCategory(categoryFilter, c))) {
+      setCategoryFilter('ALL');
+    }
+  }, [availableCategories, categoryFilter]);
+
   const filteredProducts = useMemo(() => {
-    const q = search.trim().toLowerCase();
     return products.filter((p) => {
       const cat = (p.category || 'عام').trim() || 'عام';
-      if (categoryFilter !== 'ALL' && cat !== categoryFilter) return false;
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        (p.sku && p.sku.toLowerCase().includes(q)) ||
-        (p.barcode && p.barcode.toLowerCase().includes(q)) ||
-        cat.toLowerCase().includes(q)
-      );
+      if (!matchesCategory(categoryFilter, cat)) return false;
+      return matchesSearch(search, p.name, p.sku, p.barcode, cat);
     });
   }, [products, search, categoryFilter]);
 
@@ -190,13 +190,13 @@ export const PosView: React.FC<PosViewProps> = ({
 
   const handleScannedCode = useCallback(
     (rawCode: string) => {
-      const clean = rawCode.trim().toLowerCase();
+      const clean = normalizeExactCode(rawCode);
       if (!clean) return;
 
       const matched = products.find(
         (p) =>
-          (p.barcode && p.barcode.trim().toLowerCase() === clean) ||
-          (p.sku && p.sku.trim().toLowerCase() === clean)
+          (p.barcode && normalizeExactCode(p.barcode) === clean) ||
+          (p.sku && normalizeExactCode(p.sku) === clean)
       );
 
       if (!matched) {
@@ -744,8 +744,18 @@ export const PosView: React.FC<PosViewProps> = ({
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="بحث بالاسم أو الكود أو الباركود..."
-                  className="w-full pr-9 pl-3 py-2 border border-[#D8D3C8] rounded-lg text-base sm:text-xs focus:outline-none focus:border-[#132238]"
+                  className="w-full pr-9 pl-8 py-2 border border-[#D8D3C8] rounded-lg text-base sm:text-xs focus:outline-none focus:border-[#132238]"
                 />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch('')}
+                    className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#132238] p-0.5 cursor-pointer"
+                    aria-label="مسح البحث"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
               <button
                 type="button"

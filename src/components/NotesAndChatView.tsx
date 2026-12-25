@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, formatDateTime, formatTimeOnly, getAuthToken } from '../api.ts';
 import { UserAvatar, type AvatarModalTarget } from './UserAvatar.tsx';
+import { matchesSearch } from '../utils/search.ts';
 import {
   getUserRoleDisplay,
   type ChatAvatarSettings,
@@ -339,22 +340,30 @@ export const NotesAndChatView: React.FC<NotesAndChatViewProps> = ({
 
   const sellers = useMemo(() => users.filter((u) => u.role === 'SELLER' && u.is_active), [users]);
   const chatContacts = useMemo(() => {
-    const q = contactSearch.trim().toLowerCase();
     return users
       .filter((u) => u.id !== user.id && u.is_active)
-      .filter((u) => !q || u.name.toLowerCase().includes(q) || u.username.toLowerCase().includes(q));
+      .filter((u) => matchesSearch(contactSearch, u.name, u.username, getUserRoleDisplay(u)));
   }, [users, user.id, contactSearch]);
 
   const filteredThreads = useMemo(() => {
-    const q = contactSearch.trim().toLowerCase();
-    if (!q) return allThreads;
-    return allThreads.filter((t) => {
-      if (t.is_group && 'المجموعة العامة'.includes(q)) return true;
-      if (t.user_a?.name.toLowerCase().includes(q) || t.user_b?.name.toLowerCase().includes(q)) return true;
-      if (t.last_message.toLowerCase().includes(q) || (t.last_sender_name ?? '').toLowerCase().includes(q)) return true;
-      return false;
-    });
-  }, [allThreads, contactSearch]);
+    if (!contactSearch.trim()) return allThreads;
+    const usernameById = new Map<number, string>();
+    for (const u of users) usernameById.set(u.id, u.username);
+    return allThreads.filter((t) =>
+      matchesSearch(
+        contactSearch,
+        t.is_group ? 'المجموعة العامة طاقم البازار' : '',
+        t.user_a?.name,
+        t.user_a ? usernameById.get(t.user_a.id) : '',
+        t.user_a ? getUserRoleDisplay(t.user_a) : '',
+        t.user_b?.name,
+        t.user_b ? usernameById.get(t.user_b.id) : '',
+        t.user_b ? getUserRoleDisplay(t.user_b) : '',
+        t.last_message,
+        t.last_sender_name
+      )
+    );
+  }, [allThreads, contactSearch, users]);
 
   const userAvatarMap = useMemo(() => {
     const m = new Map<number, string | null>();
@@ -1133,8 +1142,18 @@ export const NotesAndChatView: React.FC<NotesAndChatViewProps> = ({
                     value={contactSearch}
                     onChange={(e) => setContactSearch(e.target.value)}
                     placeholder={chatTab === 'all' && isAdmin ? 'بحث في كل المحادثات...' : 'بحث عن جهة اتصال...'}
-                    className="w-full pr-8 pl-2.5 py-1.5 bg-white border border-[#D8D3C8] rounded-lg text-xs focus:outline-none focus:border-[#132238]"
+                    className="w-full pr-8 pl-7 py-1.5 bg-white border border-[#D8D3C8] rounded-lg text-xs focus:outline-none focus:border-[#132238]"
                   />
+                  {contactSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setContactSearch('')}
+                      className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#132238] p-0.5 cursor-pointer"
+                      aria-label="مسح البحث"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
 

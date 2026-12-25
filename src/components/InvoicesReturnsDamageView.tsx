@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArrowUpDown, Camera, Check, FileDown, Plus, Printer, RotateCcw, ScanBarcode, Truck, X } from 'lucide-react';
+import { AlertTriangle, ArrowUpDown, Camera, Check, FileDown, Plus, Printer, RotateCcw, ScanBarcode, Search, Truck, X } from 'lucide-react';
 import { apiFetch, formatDateTime, formatMoney } from '../api.ts';
 import { downloadSalesInvoicePdf, printSalesInvoice } from '../utils/invoicePrint.ts';
 import { downloadSupplierOrderPdf, printSupplierOrderInvoice } from '../utils/supplierPrint.ts';
 import { BarcodeScannerModal } from './BarcodeScannerModal.tsx';
 import { SmartNumberInput } from './SmartNumberInput.tsx';
+import { matchesSearch, normalizeExactCode, normalizeSearchText } from '../utils/search.ts';
 import type {
   DamageLogAdmin,
   DamageLogSeller,
@@ -86,6 +87,15 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
   const [subTab, setSubTab] = useState<'invoices' | 'supplier_invoices' | 'returns' | 'damage'>(initialSubTab);
   const [todayOnly, setTodayOnly] = useState<boolean>(todayOnlyDefault);
   const [invoiceSortOrder, setInvoiceSortOrder] = useState<'asc' | 'desc'>('asc');
+  const [invoiceSearch, setInvoiceSearch] = useState('');
+  const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<'ALL' | 'مكتملة' | 'مرتجع جزئي' | 'مسترجعة بالكامل'>('ALL');
+  const [invoiceCurrencyFilter, setInvoiceCurrencyFilter] = useState<string>('ALL');
+  const [invoiceSellerFilter, setInvoiceSellerFilter] = useState<string>('ALL');
+  const [supplierInvoiceSearch, setSupplierInvoiceSearch] = useState('');
+  const [supplierInvoiceStatus, setSupplierInvoiceStatus] = useState<'ALL' | 'ORDERED' | 'RECEIVED'>('ALL');
+  const [returnsSearch, setReturnsSearch] = useState('');
+  const [returnsStatusFilter, setReturnsStatusFilter] = useState<'ALL' | ReturnRequest['status']>('ALL');
+  const [damageSearch, setDamageSearch] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
 
@@ -128,18 +138,129 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
     }
   }, [isAdmin, subTab, unseenDamageCount, onMarkDamageSeen]);
 
+  const invoiceCurrencies = useMemo(() => {
+    const set = new Set<string>();
+    for (const inv of invoices) {
+      if (inv.currency_name?.trim()) set.add(inv.currency_name.trim());
+    }
+    return Array.from(set);
+  }, [invoices]);
+
+  const invoiceSellers = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const inv of invoices) {
+      if (inv.seller_id && inv.seller_name) map.set(inv.seller_id, inv.seller_name);
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }, [invoices]);
+
+  useEffect(() => {
+    if (invoiceCurrencyFilter !== 'ALL' && !invoiceCurrencies.includes(invoiceCurrencyFilter)) {
+      setInvoiceCurrencyFilter('ALL');
+    }
+  }, [invoiceCurrencies, invoiceCurrencyFilter]);
+
+  useEffect(() => {
+    if (invoiceSellerFilter !== 'ALL' && !invoiceSellers.some((s) => String(s.id) === invoiceSellerFilter)) {
+      setInvoiceSellerFilter('ALL');
+    }
+  }, [invoiceSellers, invoiceSellerFilter]);
+
   const todayPrefix = new Date().toISOString().slice(0, 10);
   const displayedInvoices = useMemo(() => {
-    const filtered = todayOnly
-      ? invoices.filter((inv) => inv.created_at.startsWith(todayPrefix))
-      : [...invoices];
+    const filtered = invoices.filter((inv) => {
+      if (todayOnly && !inv.created_at.startsWith(todayPrefix)) return false;
+      if (invoiceStatusFilter !== 'ALL' && inv.status_label !== invoiceStatusFilter) return false;
+      if (invoiceCurrencyFilter !== 'ALL' && inv.currency_name !== invoiceCurrencyFilter) return false;
+      if (invoiceSellerFilter !== 'ALL' && String(inv.seller_id) !== invoiceSellerFilter) return false;
+      return matchesSearch(
+        invoiceSearch,
+        inv.invoice_number,
+        `#${inv.invoice_number}`,
+        inv.seller_name,
+        inv.currency_name,
+        inv.currency_symbol,
+        inv.status_label,
+        inv.created_at.slice(0, 10),
+        inv.items.map((it) => it.product_name_snapshot),
+        inv.return_reasons
+      );
+    });
     filtered.sort((a, b) =>
       invoiceSortOrder === 'asc'
         ? a.invoice_number - b.invoice_number
         : b.invoice_number - a.invoice_number
     );
     return filtered;
-  }, [invoices, todayOnly, todayPrefix, invoiceSortOrder]);
+  }, [
+    invoices,
+    todayOnly,
+    todayPrefix,
+    invoiceStatusFilter,
+    invoiceCurrencyFilter,
+    invoiceSellerFilter,
+    invoiceSearch,
+    invoiceSortOrder,
+  ]);
+
+  const filteredSupplierOrders = useMemo(() => {
+    return supplierOrders.filter((o) => {
+      if (supplierInvoiceStatus !== 'ALL' && o.status !== supplierInvoiceStatus) return false;
+      const statusArabic = o.status === 'RECEIVED' ? 'تم الاستلام مستلمة' : 'تحت الطلب مطلوبة';
+      return matchesSearch(
+        supplierInvoiceSearch,
+        o.id,
+        `#${o.id}`,
+        o.supplier_name,
+        o.supplier_phone,
+        o.item_name,
+        o.category,
+        o.order_date,
+        o.expected_date,
+        o.notes,
+        statusArabic
+      );
+    });
+  }, [supplierOrders, supplierInvoiceStatus, supplierInvoiceSearch]);
+
+  const filteredReturns = useMemo(() => {
+    return returns.filter((rr) => {
+      if (returnsStatusFilter !== 'ALL' && rr.status !== returnsStatusFilter) return false;
+      const statusArabic =
+        rr.status === 'PENDING'
+          ? 'بانتظار موافقة معلق'
+          : rr.status === 'APPROVED'
+            ? 'تمت الموافقة معتمد'
+            : rr.status === 'REJECTED'
+              ? 'مرفوض'
+              : 'مكتمل تم الاسترجاع';
+      return matchesSearch(
+        returnsSearch,
+        rr.invoice_number,
+        `#${rr.invoice_number}`,
+        rr.product_name_snapshot,
+        rr.requested_by_name,
+        rr.approved_by_name,
+        rr.seller_name,
+        rr.return_reason,
+        rr.currency_name,
+        statusArabic
+      );
+    });
+  }, [returns, returnsStatusFilter, returnsSearch]);
+
+  const filteredDamageLogs = useMemo(() => {
+    return damageLogs.filter((d) =>
+      matchesSearch(
+        damageSearch,
+        d.product_name_snapshot,
+        d.reporter_name,
+        d.reason,
+        'currency_name' in d ? d.currency_name : '',
+        d.created_at.slice(0, 10)
+      )
+    );
+  }, [damageLogs, damageSearch]);
 
   // Compute remaining returnable quantity per invoice_item_id (excluding already returned + PENDING/APPROVED requests)
   const reservedQtyByItem = useMemo(() => {
@@ -170,13 +291,13 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
 
   const modalReturnInvoices = useMemo(() => {
     if (!returnScanProduct) return returnableInvoices;
-    const targetName = returnScanProduct.name.trim().toLowerCase();
+    const targetName = normalizeSearchText(returnScanProduct.name);
     return returnableInvoices
       .filter((inv) =>
         inv.availableItems.some(
           (it) =>
             it.product_id === returnScanProduct.id ||
-            it.product_name_snapshot.trim().toLowerCase() === targetName
+            normalizeSearchText(it.product_name_snapshot) === targetName
         )
       )
       .sort((a, b) => b.invoice_number - a.invoice_number);
@@ -194,13 +315,13 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
 
   const findProductByScan = useCallback(
     (rawCode: string): ProductAdmin | ProductSeller | null => {
-      const clean = rawCode.trim().toLowerCase();
+      const clean = normalizeExactCode(rawCode);
       if (!clean) return null;
       return (
         products.find(
           (p) =>
-            (p.barcode && p.barcode.trim().toLowerCase() === clean) ||
-            (p.sku && p.sku.trim().toLowerCase() === clean)
+            (p.barcode && normalizeExactCode(p.barcode) === clean) ||
+            (p.sku && normalizeExactCode(p.sku) === clean)
         ) ?? null
       );
     },
@@ -455,8 +576,8 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
 
   const totalDamageCostAdmin = useMemo(() => {
     if (!isAdmin) return 0;
-    return damageLogs.reduce((acc, d) => acc + ('total_wholesale_cost' in d ? d.total_wholesale_cost : 0), 0);
-  }, [damageLogs, isAdmin]);
+    return filteredDamageLogs.reduce((acc, d) => acc + ('total_wholesale_cost' in d ? d.total_wholesale_cost : 0), 0);
+  }, [filteredDamageLogs, isAdmin]);
 
   const handleCreateReturn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -653,44 +774,129 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
       {/* Invoices Tab */}
       {subTab === 'invoices' && (
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setInvoiceSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-[#E5E1D8] hover:border-[#132238] rounded-lg text-xs font-semibold text-[#132238] cursor-pointer"
-            >
-              <ArrowUpDown className="w-3.5 h-3.5 text-[#C89B3C]" />
-              {invoiceSortOrder === 'asc'
-                ? 'الترتيب: من الأول للآخر (1001 ← ...)'
-                : 'الترتيب: العكس (من الأحدث للأقدم)'}
-            </button>
+          <div className="bg-white border border-[#E5E1D8] rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="relative flex-1 min-w-[200px] sm:max-w-xs">
+              <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={invoiceSearch}
+                onChange={(e) => setInvoiceSearch(e.target.value)}
+                placeholder="بحث برقم الفاتورة، الصنف، البائع، أو العملة..."
+                className="w-full pr-9 pl-8 py-1.5 bg-[#FAF8F3] border border-[#D8D3C8] rounded-lg text-xs text-[#132238] focus:outline-none focus:border-[#132238]"
+              />
+              {invoiceSearch && (
+                <button
+                  type="button"
+                  onClick={() => setInvoiceSearch('')}
+                  className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#132238] p-0.5 cursor-pointer"
+                  aria-label="مسح البحث"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
 
-            <div className="flex items-center gap-1 p-1 bg-white border border-[#E5E1D8] rounded-lg">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={invoiceStatusFilter}
+                onChange={(e) =>
+                  setInvoiceStatusFilter(e.target.value as 'ALL' | 'مكتملة' | 'مرتجع جزئي' | 'مسترجعة بالكامل')
+                }
+                className="px-2.5 py-1.5 border border-[#D8D3C8] rounded-lg text-xs bg-white text-[#132238] focus:outline-none"
+              >
+                <option value="ALL">كل الحالات</option>
+                <option value="مكتملة">مكتملة</option>
+                <option value="مرتجع جزئي">مرتجع جزئي</option>
+                <option value="مسترجعة بالكامل">مسترجعة بالكامل</option>
+              </select>
+
+              {invoiceCurrencies.length > 1 && (
+                <select
+                  value={invoiceCurrencyFilter}
+                  onChange={(e) => setInvoiceCurrencyFilter(e.target.value)}
+                  className="px-2.5 py-1.5 border border-[#D8D3C8] rounded-lg text-xs bg-white text-[#132238] focus:outline-none"
+                >
+                  <option value="ALL">كل العملات</option>
+                  {invoiceCurrencies.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {isAdmin && invoiceSellers.length > 1 && (
+                <select
+                  value={invoiceSellerFilter}
+                  onChange={(e) => setInvoiceSellerFilter(e.target.value)}
+                  className="px-2.5 py-1.5 border border-[#D8D3C8] rounded-lg text-xs bg-white text-[#132238] focus:outline-none"
+                >
+                  <option value="ALL">كل البائعين</option>
+                  {invoiceSellers.map((s) => (
+                    <option key={s.id} value={String(s.id)}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+
               <button
                 type="button"
-                onClick={() => setTodayOnly(true)}
-                className={`px-3 py-1 text-xs font-semibold rounded-md cursor-pointer ${
-                  todayOnly ? 'bg-[#132238] text-white' : 'text-slate-600'
-                }`}
+                onClick={() => setInvoiceSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-[#E5E1D8] hover:border-[#132238] rounded-lg text-xs font-semibold text-[#132238] cursor-pointer"
               >
-                فواتير اليوم فقط
+                <ArrowUpDown className="w-3.5 h-3.5 text-[#C89B3C]" />
+                {invoiceSortOrder === 'asc' ? 'من الأول للآخر' : 'الأحدث أولاً'}
               </button>
-              <button
-                type="button"
-                onClick={() => setTodayOnly(false)}
-                className={`px-3 py-1 text-xs font-semibold rounded-md cursor-pointer ${
-                  !todayOnly ? 'bg-[#132238] text-white' : 'text-slate-600'
-                }`}
-              >
-                كل الفواتير
-              </button>
+
+              <div className="flex items-center gap-1 p-1 bg-[#FAF8F3] border border-[#E5E1D8] rounded-lg">
+                <button
+                  type="button"
+                  onClick={() => setTodayOnly(true)}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer ${
+                    todayOnly ? 'bg-[#132238] text-white' : 'text-slate-600'
+                  }`}
+                >
+                  اليوم فقط
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTodayOnly(false)}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer ${
+                    !todayOnly ? 'bg-[#132238] text-white' : 'text-slate-600'
+                  }`}
+                >
+                  الكل
+                </button>
+              </div>
             </div>
           </div>
 
           <div className="bg-white border border-[#E5E1D8] rounded-xl overflow-hidden">
             {displayedInvoices.length === 0 ? (
-              <div className="p-10 text-center text-sm text-slate-500">
-                {todayOnly ? 'لا توجد فواتير مسجلة اليوم حتى الآن.' : 'لا توجد فواتير مسجلة حتى الآن.'}
+              <div className="p-10 text-center space-y-2.5 text-sm text-slate-500">
+                <p>
+                  {invoiceSearch || invoiceStatusFilter !== 'ALL' || invoiceCurrencyFilter !== 'ALL' || invoiceSellerFilter !== 'ALL'
+                    ? 'لا توجد فواتير مطابقة للبحث أو الفلاتر المحددة.'
+                    : todayOnly
+                      ? 'لا توجد فواتير مسجلة اليوم حتى الآن.'
+                      : 'لا توجد فواتير مسجلة حتى الآن.'}
+                </p>
+                {(invoiceSearch || invoiceStatusFilter !== 'ALL' || invoiceCurrencyFilter !== 'ALL' || invoiceSellerFilter !== 'ALL' || todayOnly) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInvoiceSearch('');
+                      setInvoiceStatusFilter('ALL');
+                      setInvoiceCurrencyFilter('ALL');
+                      setInvoiceSellerFilter('ALL');
+                      setTodayOnly(false);
+                    }}
+                    className="px-3.5 py-1.5 rounded-lg bg-[#132238] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    عرض كل الفواتير وإزالة الفلاتر
+                  </button>
+                )}
               </div>
             ) : (
               <div className="divide-y divide-[#E5E1D8]">
@@ -872,15 +1078,58 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
       {/* Supplier Purchase Invoices Tab (Admin Only) */}
       {subTab === 'supplier_invoices' && isAdmin && (
         <div className="space-y-4">
+          <div className="bg-white border border-[#E5E1D8] rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="relative flex-1 min-w-[200px] sm:max-w-xs">
+              <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={supplierInvoiceSearch}
+                onChange={(e) => setSupplierInvoiceSearch(e.target.value)}
+                placeholder="بحث برقم الفاتورة، المورد، الصنف، أو الهاتف..."
+                className="w-full pr-9 pl-8 py-1.5 bg-[#FAF8F3] border border-[#D8D3C8] rounded-lg text-xs text-[#132238] focus:outline-none focus:border-[#132238]"
+              />
+              {supplierInvoiceSearch && (
+                <button
+                  type="button"
+                  onClick={() => setSupplierInvoiceSearch('')}
+                  className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#132238] p-0.5 cursor-pointer"
+                  aria-label="مسح البحث"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-[#FAF8F3] border border-[#E5E1D8] rounded-lg">
+              {(
+                [
+                  { id: 'ALL', label: 'الكل' },
+                  { id: 'ORDERED', label: 'تحت الطلب' },
+                  { id: 'RECEIVED', label: 'مستلمة' },
+                ] as const
+              ).map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setSupplierInvoiceStatus(st.id)}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer ${
+                    supplierInvoiceStatus === st.id ? 'bg-[#132238] text-white' : 'text-slate-600'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {(() => {
-            const totalCost = supplierOrders.reduce((s, o) => s + o.total_cost_egp, 0);
-            const totalPaid = supplierOrders.reduce((s, o) => s + o.paid_egp, 0);
-            const totalRemaining = supplierOrders.reduce((s, o) => s + o.remaining_egp, 0);
+            const totalCost = filteredSupplierOrders.reduce((s, o) => s + o.total_cost_egp, 0);
+            const totalPaid = filteredSupplierOrders.reduce((s, o) => s + o.paid_egp, 0);
+            const totalRemaining = filteredSupplierOrders.reduce((s, o) => s + o.remaining_egp, 0);
             return (
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 <div className="bg-white border border-[#E5E1D8] rounded-xl p-3.5">
                   <div className="text-[11px] text-slate-500">إجمالي فواتير التوريد</div>
-                  <div className="text-lg font-bold font-mono-num text-[#132238] mt-1">{supplierOrders.length}</div>
+                  <div className="text-lg font-bold font-mono-num text-[#132238] mt-1">{filteredSupplierOrders.length}</div>
                 </div>
                 <div className="bg-white border border-[#E5E1D8] rounded-xl p-3.5">
                   <div className="text-[11px] text-slate-500">إجمالي قيمة البضاعة المشتراة</div>
@@ -901,9 +1150,25 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
           })()}
 
           <div className="bg-white border border-[#E5E1D8] rounded-xl overflow-hidden">
-            {supplierOrders.length === 0 ? (
-              <div className="p-10 text-center text-sm text-slate-500">
-                لا توجد فواتير شراء بضائع مسجلة من الموردين والتجار حتى الآن.
+            {filteredSupplierOrders.length === 0 ? (
+              <div className="p-10 text-center space-y-2.5 text-sm text-slate-500">
+                <p>
+                  {supplierInvoiceSearch || supplierInvoiceStatus !== 'ALL'
+                    ? 'لا توجد فواتير توريد مطابقة للبحث أو الفلتر.'
+                    : 'لا توجد فواتير شراء بضائع مسجلة من الموردين والتجار حتى الآن.'}
+                </p>
+                {(supplierInvoiceSearch || supplierInvoiceStatus !== 'ALL') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSupplierInvoiceSearch('');
+                      setSupplierInvoiceStatus('ALL');
+                    }}
+                    className="px-3.5 py-1.5 rounded-lg bg-[#132238] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    مسح البحث والفلاتر
+                  </button>
+                )}
               </div>
             ) : (
               <>
@@ -923,7 +1188,7 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#F0EDE6]">
-                      {supplierOrders.map((o) => (
+                      {filteredSupplierOrders.map((o) => (
                         <tr key={o.id} className="hover:bg-[#FAF8F3]">
                           <td className="py-3 px-4 font-mono-num font-bold text-[#132238]">
                             #{o.id}
@@ -986,7 +1251,7 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
                 </div>
 
                 <div className="md:hidden divide-y divide-[#F0EDE6]">
-                  {supplierOrders.map((o) => (
+                  {filteredSupplierOrders.map((o) => (
                     <div key={o.id} className="p-4 space-y-2 text-xs">
                       <div className="flex items-start justify-between gap-2">
                         <div>
@@ -1055,11 +1320,72 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
 
       {/* Returns Workflow Tab */}
       {subTab === 'returns' && (
+        <div className="space-y-3">
+          <div className="bg-white border border-[#E5E1D8] rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="relative flex-1 min-w-[200px] sm:max-w-xs">
+              <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={returnsSearch}
+                onChange={(e) => setReturnsSearch(e.target.value)}
+                placeholder="بحث برقم الفاتورة، الصنف، البائع، أو السبب..."
+                className="w-full pr-9 pl-8 py-1.5 bg-[#FAF8F3] border border-[#D8D3C8] rounded-lg text-xs text-[#132238] focus:outline-none focus:border-[#132238]"
+              />
+              {returnsSearch && (
+                <button
+                  type="button"
+                  onClick={() => setReturnsSearch('')}
+                  className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#132238] p-0.5 cursor-pointer"
+                  aria-label="مسح البحث"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-[#FAF8F3] border border-[#E5E1D8] rounded-lg">
+              {(
+                [
+                  { id: 'ALL', label: 'الكل' },
+                  { id: 'PENDING', label: 'معلق' },
+                  { id: 'APPROVED', label: 'موافق عليه' },
+                  { id: 'COMPLETED', label: 'مكتمل' },
+                  { id: 'REJECTED', label: 'مرفوض' },
+                ] as const
+              ).map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setReturnsStatusFilter(st.id)}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md cursor-pointer ${
+                    returnsStatusFilter === st.id ? 'bg-[#132238] text-white' : 'text-slate-600'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
         <div className="bg-white border border-[#E5E1D8] rounded-xl overflow-hidden">
-          {returns.length === 0 ? (
+          {filteredReturns.length === 0 ? (
             <div className="p-10 text-center space-y-3">
-              <p className="text-sm text-slate-500">لا توجد طلبات استرجاع مسجلة.</p>
-              {canReturn && (
+              <p className="text-sm text-slate-500">
+                {returnsSearch || returnsStatusFilter !== 'ALL'
+                  ? 'لا توجد طلبات استرجاع مطابقة للبحث أو الفلتر.'
+                  : 'لا توجد طلبات استرجاع مسجلة.'}
+              </p>
+              {(returnsSearch || returnsStatusFilter !== 'ALL') ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReturnsSearch('');
+                    setReturnsStatusFilter('ALL');
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#132238] text-white text-xs font-semibold cursor-pointer"
+                >
+                  مسح البحث والفلاتر
+                </button>
+              ) : canReturn && (
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
@@ -1097,7 +1423,7 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F0EDE6]">
-                    {returns.map((rr) => (
+                    {filteredReturns.map((rr) => (
                       <tr key={rr.id} className="hover:bg-[#FAF8F3]">
                         <td className="py-3 px-4 font-mono-num font-semibold text-[#132238]">
                           #{rr.invoice_number}
@@ -1164,7 +1490,7 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
 
               {/* Mobile Cards for Returns */}
               <div className="md:hidden divide-y divide-[#F0EDE6]">
-                {returns.map((rr) => (
+                {filteredReturns.map((rr) => (
                   <div key={rr.id} className="p-4 space-y-2 text-xs">
                     <div className="flex items-center justify-between">
                       <span className="font-bold text-sm text-[#132238]">
@@ -1226,10 +1552,38 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
             </>
           )}
         </div>
+        </div>
       )}
 
       {/* Damage Logs Tab */}
       {subTab === 'damage' && (
+        <div className="space-y-3">
+          <div className="bg-white border border-[#E5E1D8] rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="relative flex-1 min-w-[200px] sm:max-w-xs">
+              <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={damageSearch}
+                onChange={(e) => setDamageSearch(e.target.value)}
+                placeholder="بحث باسم الصنف، المُسجِّل، أو سبب التلف..."
+                className="w-full pr-9 pl-8 py-1.5 bg-[#FAF8F3] border border-[#D8D3C8] rounded-lg text-xs text-[#132238] focus:outline-none focus:border-[#132238]"
+              />
+              {damageSearch && (
+                <button
+                  type="button"
+                  onClick={() => setDamageSearch('')}
+                  className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#132238] p-0.5 cursor-pointer"
+                  aria-label="مسح البحث"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <span className="text-xs text-slate-500 font-mono-num">
+              عدد السجلات: {filteredDamageLogs.length}
+            </span>
+          </div>
+
         <div className="bg-white border border-[#E5E1D8] rounded-xl overflow-hidden">
           {isAdmin && (
             <div className="px-5 py-3 bg-[#FAF8F3] border-b border-[#E5E1D8] flex flex-wrap items-center justify-between gap-2 text-sm">
@@ -1242,10 +1596,20 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
             </div>
           )}
 
-          {damageLogs.length === 0 ? (
+          {filteredDamageLogs.length === 0 ? (
             <div className="p-10 text-center space-y-3">
-              <p className="text-sm text-slate-500">لا توجد قطع تالفة أو هالكة مسجلة.</p>
-              {canDamage && (
+              <p className="text-sm text-slate-500">
+                {damageSearch ? 'لا توجد سجلات هالك مطابقة للبحث.' : 'لا توجد قطع تالفة أو هالكة مسجلة.'}
+              </p>
+              {damageSearch ? (
+                <button
+                  type="button"
+                  onClick={() => setDamageSearch('')}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#132238] text-white text-xs font-semibold cursor-pointer"
+                >
+                  مسح البحث
+                </button>
+              ) : canDamage && (
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
@@ -1283,7 +1647,7 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F0EDE6]">
-                    {damageLogs.map((d) => (
+                    {filteredDamageLogs.map((d) => (
                       <tr key={d.id} className="hover:bg-[#FAF8F3]">
                         <td className="py-3 px-4 font-semibold text-[#132238]">{d.product_name_snapshot}</td>
                         <td className="py-3 px-4 font-mono-num font-bold text-red-700">{d.quantity}</td>
@@ -1308,7 +1672,7 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
               </div>
 
               <div className="md:hidden divide-y divide-[#F0EDE6]">
-                {damageLogs.map((d) => (
+                {filteredDamageLogs.map((d) => (
                   <div key={d.id} className="p-4 space-y-1.5 text-xs">
                     <div className="flex items-center justify-between">
                       <span className="font-bold text-sm text-[#132238]">{d.product_name_snapshot}</span>
@@ -1328,6 +1692,7 @@ export const InvoicesReturnsDamageView: React.FC<InvoicesReturnsDamageViewProps>
               </div>
             </>
           )}
+        </div>
         </div>
       )}
 

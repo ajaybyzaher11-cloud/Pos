@@ -33,7 +33,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ data, loading, onN
   }, [data, userPickedRange]);
 
   useEffect(() => {
-    if (!data || userPickedCurrency) return;
+    if (!data) return;
     const series =
       chartRange === 'today'
         ? data.hourly_chart
@@ -41,7 +41,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ data, loading, onN
           ? data.weekly_chart
           : data.monthly_chart;
     if (series.length > 0 && !series.some((pt) => pt.currency_name === chartCurrency)) {
-      setChartCurrency(series[0].currency_name);
+      if (!userPickedCurrency || series.every((pt) => pt.currency_name !== chartCurrency)) {
+        setChartCurrency(series[0].currency_name);
+      }
     }
   }, [data, chartRange, chartCurrency, userPickedCurrency]);
 

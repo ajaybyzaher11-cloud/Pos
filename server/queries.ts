@@ -1,4 +1,5 @@
 import { dbAll, dbGet, dbInsert, dbRun, parsePermissions, sqlGreatest, sqlRound2 } from './db.ts';
+import { matchesCategory, matchesSearch } from '../src/utils/search.ts';
 import type {
   BazaarExpense,
   BestSellerRow,
@@ -126,7 +127,7 @@ export async function listInvoices(
     sql += ' WHERE i.seller_id = ?';
     params.push(filterSellerId);
   }
-  sql += ' ORDER BY i.invoice_number ASC LIMIT 1000';
+  sql += ' ORDER BY i.invoice_number DESC LIMIT 5000';
 
   const invoiceRows = await dbAll<{
     id: number;
@@ -169,34 +170,36 @@ export async function listInvoices(
     reasonsByInvoice.set(rr.invoice_id, arr);
   }
 
-  return invoiceRows.map((inv) => {
-    const invItems = itemsByInvoice.get(inv.id) ?? [];
-    let grossTotal = 0;
-    let netTotal = 0;
-    let activeItemsCount = 0;
-    let totalReturned = 0;
-    for (const item of invItems) {
-      const qty = Number(item.quantity);
-      const retQty = Number(item.returned_quantity);
-      const sellPrice = Number(item.unit_sell_price);
-      grossTotal += sellPrice * qty;
-      const activeQty = Math.max(0, qty - retQty);
-      netTotal += sellPrice * activeQty;
-      activeItemsCount += activeQty;
-      totalReturned += retQty;
-    }
-    const statusLabel: InvoiceStatusLabel =
-      totalReturned === 0 ? 'مكتملة' : activeItemsCount === 0 ? 'مسترجعة بالكامل' : 'مرتجع جزئي';
-    return {
-      ...inv,
-      items: invItems,
-      gross_total: Number(grossTotal.toFixed(2)),
-      net_total: Number(netTotal.toFixed(2)),
-      active_items_count: activeItemsCount,
-      status_label: statusLabel,
-      return_reasons: role === 'SELLER' ? [] : reasonsByInvoice.get(inv.id) ?? [],
-    };
-  });
+  return invoiceRows
+    .map((inv) => {
+      const invItems = itemsByInvoice.get(inv.id) ?? [];
+      let grossTotal = 0;
+      let netTotal = 0;
+      let activeItemsCount = 0;
+      let totalReturned = 0;
+      for (const item of invItems) {
+        const qty = Number(item.quantity);
+        const retQty = Number(item.returned_quantity);
+        const sellPrice = Number(item.unit_sell_price);
+        grossTotal += sellPrice * qty;
+        const activeQty = Math.max(0, qty - retQty);
+        netTotal += sellPrice * activeQty;
+        activeItemsCount += activeQty;
+        totalReturned += retQty;
+      }
+      const statusLabel: InvoiceStatusLabel =
+        totalReturned === 0 ? 'مكتملة' : activeItemsCount === 0 ? 'مسترجعة بالكامل' : 'مرتجع جزئي';
+      return {
+        ...inv,
+        items: invItems,
+        gross_total: Number(grossTotal.toFixed(2)),
+        net_total: Number(netTotal.toFixed(2)),
+        active_items_count: activeItemsCount,
+        status_label: statusLabel,
+        return_reasons: role === 'SELLER' ? [] : reasonsByInvoice.get(inv.id) ?? [],
+      };
+    })
+    .sort((a, b) => a.invoice_number - b.invoice_number);
 }
 
 export async function listReturnRequests(role: UserRole, userId: number): Promise<ReturnRequest[]> {
@@ -233,7 +236,7 @@ export async function listReturnRequests(role: UserRole, userId: number): Promis
     sql += ' WHERE (rr.requested_by = ? OR inv.seller_id = ?)';
     params.push(userId, userId);
   }
-  sql += ' ORDER BY rr.id DESC LIMIT 200';
+  sql += ' ORDER BY rr.id DESC LIMIT 1000';
   return dbAll<ReturnRequest>(sql, params);
 }
 
@@ -244,7 +247,7 @@ export async function listDamageLogs(role: UserRole): Promise<DamageLogAdmin[] |
               COALESCE(u.name, 'حساب محذوف') AS reporter_name, dl.quantity, dl.reason, dl.created_at
        FROM damage_logs dl
        LEFT JOIN users u ON u.id = dl.reported_by
-       ORDER BY dl.id DESC LIMIT 200`
+       ORDER BY dl.id DESC LIMIT 1000`
     );
   }
   return dbAll<DamageLogAdmin>(
@@ -254,7 +257,7 @@ export async function listDamageLogs(role: UserRole): Promise<DamageLogAdmin[] |
             dl.currency_name, dl.reason, dl.created_at
      FROM damage_logs dl
      LEFT JOIN users u ON u.id = dl.reported_by
-     ORDER BY dl.id DESC LIMIT 200`
+     ORDER BY dl.id DESC LIMIT 1000`
   );
 }
 
@@ -1830,7 +1833,7 @@ export async function listBazaarExpenses(filter?: {
     sql += ' AND substr(expense_date, 1, 4) = ?';
     params.push(filter.year);
   }
-  sql += ' ORDER BY expense_date ASC, group_title ASC, id ASC LIMIT 500';
+  sql += ' ORDER BY expense_date ASC, group_title ASC, id ASC LIMIT 2000';
   return dbAll<BazaarExpense>(sql, params);
 }
 
@@ -2345,7 +2348,8 @@ export async function listCategories(): Promise<CategoryItem[]> {
 
 export async function buildBestSellersReport(
   period: BestSellersPeriod = 'all',
-  category = 'ALL'
+  category = 'ALL',
+  searchQuery = ''
 ): Promise<BestSellersReport> {
   const now = new Date();
   const todayStr = now.toISOString().slice(0, 10);
@@ -2371,10 +2375,7 @@ export async function buildBestSellersReport(
   }
 
   const cleanCat = category.trim() || 'ALL';
-  if (cleanCat !== 'ALL') {
-    whereParts.push("COALESCE(NULLIF(TRIM(p.category), ''), 'عام') = ?");
-    params.push(cleanCat);
-  }
+  const cleanSearch = searchQuery.trim();
 
   const whereClause = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
 
@@ -2438,6 +2439,13 @@ export async function buildBestSellersReport(
   let totalReturnedPieces = 0;
 
   for (const r of rows) {
+    if (cleanCat !== 'ALL' && !matchesCategory(cleanCat, r.category)) continue;
+    if (
+      cleanSearch &&
+      !matchesSearch(cleanSearch, r.current_name, r.product_name_snapshot, r.sku, r.barcode, r.category)
+    ) {
+      continue;
+    }
     const key = r.product_id !== null ? `id:${r.product_id}` : `snap:${r.product_name_snapshot}`;
     const existing = grouped.get(key) ?? {
       product_id: r.product_id,

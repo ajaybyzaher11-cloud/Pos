@@ -21,6 +21,7 @@ import { apiFetch, formatDateTime, formatMoney } from '../api.ts';
 import { BarcodePrintModal, BarcodeSvg } from './BarcodeLabel.tsx';
 import { BarcodeScannerModal } from './BarcodeScannerModal.tsx';
 import { SmartNumberInput } from './SmartNumberInput.tsx';
+import { matchesCategory, matchesSearch, normalizeExactCode } from '../utils/search.ts';
 import type {
   BestSellersPeriod,
   BestSellersReport,
@@ -76,6 +77,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+  const [stockStatusFilter, setStockStatusFilter] = useState<'all' | 'in_stock' | 'low' | 'out'>('all');
   const [varianceFilter, setVarianceFilter] = useState<VarianceFilter>('all');
   const [stocktakingSort, setStocktakingSort] = useState<StocktakingSort>('default');
   const [modalOpen, setModalOpen] = useState(false);
@@ -99,6 +101,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   // Best Sellers state
   const [bestPeriod, setBestPeriod] = useState<BestSellersPeriod>('all');
   const [bestCategory, setBestCategory] = useState<string>('ALL');
+  const [bestSearch, setBestSearch] = useState('');
   const [bestReport, setBestReport] = useState<BestSellersReport | null>(null);
   const [loadingBest, setLoadingBest] = useState(false);
 
@@ -130,6 +133,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setLoadingBest(true);
     try {
       const params = new URLSearchParams({ period: bestPeriod, category: bestCategory });
+      if (bestSearch.trim()) params.set('search', bestSearch.trim());
       const data = await apiFetch<BestSellersReport>(`/api/analytics/best-sellers?${params.toString()}`);
       setBestReport(data);
     } catch {
@@ -137,7 +141,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     } finally {
       setLoadingBest(false);
     }
-  }, [isAdmin, subTab, bestPeriod, bestCategory]);
+  }, [isAdmin, subTab, bestPeriod, bestCategory, bestSearch]);
 
   useEffect(() => {
     void loadBestSellers();
@@ -166,32 +170,35 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     return Array.from(set);
   }, [adminCategoryNames, category]);
 
+  useEffect(() => {
+    if (categoryFilter !== 'ALL' && !availableCategories.some((c) => matchesCategory(categoryFilter, c))) {
+      setCategoryFilter('ALL');
+    }
+  }, [availableCategories, categoryFilter]);
+
+  useEffect(() => {
+    if (bestCategory !== 'ALL' && !availableCategories.some((c) => matchesCategory(bestCategory, c))) {
+      setBestCategory('ALL');
+    }
+  }, [availableCategories, bestCategory]);
+
   const filteredProducts = useMemo(() => {
-    const q = search.trim().toLowerCase();
     return products.filter((p) => {
       const pCat = (p.category || 'عام').trim() || 'عام';
-      if (categoryFilter !== 'ALL' && pCat !== categoryFilter) return false;
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        (p.sku && p.sku.toLowerCase().includes(q)) ||
-        (p.barcode && p.barcode.toLowerCase().includes(q)) ||
-        pCat.toLowerCase().includes(q)
-      );
+      if (!matchesCategory(categoryFilter, pCat)) return false;
+      const qty = p.stock_quantity ?? 0;
+      if (stockStatusFilter === 'out' && qty > 0) return false;
+      if (stockStatusFilter === 'low' && (qty <= 0 || qty > p.low_stock_alert)) return false;
+      if (stockStatusFilter === 'in_stock' && qty <= 0) return false;
+      return matchesSearch(search, p.name, p.sku, p.barcode, pCat);
     });
-  }, [products, search, categoryFilter]);
+  }, [products, search, categoryFilter, stockStatusFilter]);
 
   const filteredStocktaking = useMemo(() => {
-    const q = search.trim().toLowerCase();
     const list = stocktaking.filter((r) => {
       const rCat = (r.category || 'عام').trim() || 'عام';
-      if (categoryFilter !== 'ALL' && rCat !== categoryFilter) return false;
-      if (
-        q &&
-        !r.name.toLowerCase().includes(q) &&
-        !(r.sku && r.sku.toLowerCase().includes(q)) &&
-        !rCat.toLowerCase().includes(q)
-      ) {
+      if (!matchesCategory(categoryFilter, rCat)) return false;
+      if (!matchesSearch(search, r.name, r.sku, r.barcode, rCat, r.return_reasons)) {
         return false;
       }
       if (varianceFilter === 'all') return true;
@@ -265,11 +272,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
   const findProductByCode = useCallback(
     (raw: string): ProductAdmin | null => {
-      const clean = raw.trim().toLowerCase();
+      const clean = normalizeExactCode(raw);
       if (!clean) return null;
       const found = products.find((p) => {
-        const b = p.barcode?.trim().toLowerCase();
-        const s = p.sku?.trim().toLowerCase();
+        const b = normalizeExactCode(p.barcode);
+        const s = normalizeExactCode(p.sku);
         return (b && b === clean) || (s && s === clean);
       });
       if (!found || !('wholesale_price' in found)) return null;
@@ -279,12 +286,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   );
 
   const duplicateBarcodeProduct = useMemo(() => {
-    const clean = barcodeInput.trim().toLowerCase();
+    const clean = normalizeExactCode(barcodeInput);
     if (!clean) return null;
     const found = products.find((p) => {
       if (editingProduct && p.id === editingProduct.id) return false;
-      const b = p.barcode?.trim().toLowerCase();
-      const s = p.sku?.trim().toLowerCase();
+      const b = normalizeExactCode(p.barcode);
+      const s = normalizeExactCode(p.sku);
       return (b && b === clean) || (s && s === clean);
     });
     if (!found || !('wholesale_price' in found)) return null;
@@ -682,8 +689,18 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="بحث باسم الصنف، الكود، الباركود، أو الفئة..."
-                className="w-full pr-9 pl-3 py-2 border border-[#D8D3C8] rounded-lg text-base sm:text-sm focus:outline-none focus:border-[#132238]"
+                className="w-full pr-9 pl-8 py-2 border border-[#D8D3C8] rounded-lg text-base sm:text-sm focus:outline-none focus:border-[#132238]"
               />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#132238] p-0.5 cursor-pointer"
+                  aria-label="مسح البحث"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
 
             <div className="flex items-center gap-2 w-full sm:w-auto">
@@ -701,6 +718,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 ))}
               </select>
             </div>
+
+            {(!isAdmin || subTab === 'products') && (
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <span className="text-xs font-semibold text-slate-500 shrink-0">الحالة:</span>
+                <select
+                  value={stockStatusFilter}
+                  onChange={(e) => setStockStatusFilter(e.target.value as 'all' | 'in_stock' | 'low' | 'out')}
+                  className="w-full sm:w-auto px-3 py-2 border border-[#D8D3C8] rounded-lg text-sm sm:text-xs bg-white text-[#132238] focus:outline-none focus:border-[#132238]"
+                >
+                  <option value="all">كل الحالات</option>
+                  <option value="in_stock">متوفر بالمخزون</option>
+                  <option value="low">مخزون منخفض</option>
+                  <option value="out">نافد (0)</option>
+                </select>
+              </div>
+            )}
           </div>
 
           {isAdmin && subTab === 'stocktaking' && (
@@ -735,6 +768,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               </div>
             </div>
           )}
+
+          {(search || categoryFilter !== 'ALL' || stockStatusFilter !== 'all' || varianceFilter !== 'all' || stocktakingSort !== 'default') && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('');
+                setCategoryFilter('ALL');
+                setStockStatusFilter('all');
+                setVarianceFilter('all');
+                setStocktakingSort('default');
+              }}
+              className="px-3 py-1.5 rounded-lg border border-[#D8D3C8] hover:border-[#132238] text-xs font-semibold text-[#132238] bg-[#FAF8F3] cursor-pointer"
+            >
+              مسح الفلاتر
+            </button>
+          )}
         </div>
       )}
 
@@ -742,7 +791,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       {(!isAdmin || subTab === 'products') && (
         <div className="bg-white border border-[#E5E1D8] rounded-xl overflow-hidden">
           {filteredProducts.length === 0 ? (
-            <div className="p-10 text-center text-sm text-slate-500">لا توجد أصناف مطابقة حالياً.</div>
+            <div className="p-10 text-center space-y-2.5 text-sm text-slate-500">
+              <p>لا توجد أصناف مطابقة حالياً.</p>
+              {(search || categoryFilter !== 'ALL' || stockStatusFilter !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setCategoryFilter('ALL');
+                    setStockStatusFilter('all');
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#132238] text-white text-xs font-semibold cursor-pointer"
+                >
+                  إعادة ضبط البحث والفلاتر
+                </button>
+              )}
+            </div>
           ) : (
             <>
               <div className="hidden md:block overflow-x-auto">
@@ -1663,20 +1727,43 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               ))}
             </div>
 
-            <div className="flex items-center gap-2">
-              <Tag className="w-4 h-4 text-[#C89B3C]" />
-              <select
-                value={bestCategory}
-                onChange={(e) => setBestCategory(e.target.value)}
-                className="px-3 py-2 border border-[#D8D3C8] rounded-lg text-xs bg-white text-[#132238] focus:outline-none focus:border-[#132238]"
-              >
-                <option value="ALL">كل الفئات</option>
-                {availableCategories.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <div className="relative flex-1 sm:w-56 min-w-0">
+                <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={bestSearch}
+                  onChange={(e) => setBestSearch(e.target.value)}
+                  placeholder="بحث باسم الصنف أو الباركود..."
+                  className="w-full pr-9 pl-8 py-2 border border-[#D8D3C8] rounded-lg text-xs bg-white text-[#132238] focus:outline-none focus:border-[#132238]"
+                />
+                {bestSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setBestSearch('')}
+                    className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#132238] p-0.5 cursor-pointer"
+                    aria-label="مسح البحث"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <Tag className="w-4 h-4 text-[#C89B3C]" />
+                <select
+                  value={bestCategory}
+                  onChange={(e) => setBestCategory(e.target.value)}
+                  className="px-3 py-2 border border-[#D8D3C8] rounded-lg text-xs bg-white text-[#132238] focus:outline-none focus:border-[#132238]"
+                >
+                  <option value="ALL">كل الفئات</option>
+                  {availableCategories.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
 

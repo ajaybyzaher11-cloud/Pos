@@ -13,75 +13,109 @@ import { getUserById } from './server/queries.ts';
 import type { LiveNotification, UserRole } from './src/types.ts';
 
 const app = createExpressApp();
-const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
-const wsClients = new Map<WebSocket, RealtimeClientMeta>();
-
-wss.on('connection', (socket) => {
-  socket.on('message', async (raw) => {
-    try {
-      const msg = JSON.parse(raw.toString()) as { type?: string; token?: string };
-      if (msg.type === 'auth' && typeof msg.token === 'string') {
-        const payload = verifyToken(msg.token);
-        if (!payload) {
-          socket.close(4001, 'Unauthorized');
-          return;
-        }
-        const user = await getUserById(payload.userId);
-        if (!user || !user.is_active) {
-          socket.close(4001, 'Inactive');
-          return;
-        }
-        wsClients.set(socket, { userId: Number(user.id), role: user.role });
-        socket.send(JSON.stringify({ type: 'auth:ok' }));
-      }
-    } catch {
-      // ignore malformed messages
-    }
-  });
-
-  socket.on('close', () => {
-    wsClients.delete(socket);
-  });
-});
-
-setRealtimeHooks({
-  broadcastSync(scopes: string[], roles?: UserRole[], targetUserIds?: number[]) {
-    const payload = JSON.stringify({ type: 'sync', scopes });
-    for (const [client, meta] of wsClients.entries()) {
-      if (client.readyState !== WebSocket.OPEN) continue;
-      if (roles && !roles.includes(meta.role)) continue;
-      if (targetUserIds && !targetUserIds.includes(meta.userId)) continue;
-      client.send(payload);
-    }
-  },
-  sendWsNotification(
-    notification: LiveNotification,
-    filterFn: (meta: RealtimeClientMeta) => boolean
-  ) {
-    const payload = JSON.stringify({ type: 'notification', notification });
-    for (const [client, meta] of wsClients.entries()) {
-      if (client.readyState !== WebSocket.OPEN) continue;
-      if (filterFn(meta)) {
-        client.send(payload);
-      }
-    }
-  },
-  disconnectUser(userId: number) {
-    for (const [client, meta] of wsClients.entries()) {
-      if (meta.userId === userId) {
-        client.close(4001, 'Account deleted');
-        wsClients.delete(client);
-      }
-    }
-  },
-});
-
+const onVercel = process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
 const isProduction = process.env.NODE_ENV === 'production';
 const rawPort = Number(process.env.PORT ?? 3000);
 const PORT = !isProduction && rawPort === 8080 ? 3000 : Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 3000;
 
+function mountProductionStatic(targetApp: express.Express): void {
+  const distDir = path.resolve(process.cwd(), 'dist');
+  const distIndexPath = path.join(distDir, 'index.html');
+  targetApp.use(express.static(distDir, { index: false }));
+  targetApp.get('*', async (req: Request, res: Response) => {
+    if (req.path.startsWith('/api/')) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    try {
+      if (!fs.existsSync(distIndexPath)) {
+        res.status(503).type('text/plain; charset=utf-8').send('Frontend build not found');
+        return;
+      }
+      const rawHtml = fs.readFileSync(distIndexPath, 'utf8');
+      const branded = await renderBrandedIndexHtml(rawHtml);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.status(200).send(branded);
+    } catch {
+      if (fs.existsSync(distIndexPath)) {
+        res.sendFile(distIndexPath);
+      } else {
+        res.status(500).type('text/plain; charset=utf-8').send('Failed to render index.html');
+      }
+    }
+  });
+}
+
+if (onVercel) {
+  mountProductionStatic(app);
+}
+
 async function startServer() {
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wsClients = new Map<WebSocket, RealtimeClientMeta>();
+
+  wss.on('connection', (socket) => {
+    socket.on('message', async (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString()) as { type?: string; token?: string };
+        if (msg.type === 'auth' && typeof msg.token === 'string') {
+          const payload = verifyToken(msg.token);
+          if (!payload) {
+            socket.close(4001, 'Unauthorized');
+            return;
+          }
+          const user = await getUserById(payload.userId);
+          if (!user || !user.is_active) {
+            socket.close(4001, 'Inactive');
+            return;
+          }
+          wsClients.set(socket, { userId: Number(user.id), role: user.role });
+          socket.send(JSON.stringify({ type: 'auth:ok' }));
+        }
+      } catch {
+        // ignore malformed messages
+      }
+    });
+
+    socket.on('close', () => {
+      wsClients.delete(socket);
+    });
+  });
+
+  setRealtimeHooks({
+    broadcastSync(scopes: string[], roles?: UserRole[], targetUserIds?: number[]) {
+      const payload = JSON.stringify({ type: 'sync', scopes });
+      for (const [client, meta] of wsClients.entries()) {
+        if (client.readyState !== WebSocket.OPEN) continue;
+        if (roles && !roles.includes(meta.role)) continue;
+        if (targetUserIds && !targetUserIds.includes(meta.userId)) continue;
+        client.send(payload);
+      }
+    },
+    sendWsNotification(
+      notification: LiveNotification,
+      filterFn: (meta: RealtimeClientMeta) => boolean
+    ) {
+      const payload = JSON.stringify({ type: 'notification', notification });
+      for (const [client, meta] of wsClients.entries()) {
+        if (client.readyState !== WebSocket.OPEN) continue;
+        if (filterFn(meta)) {
+          client.send(payload);
+        }
+      }
+    },
+    disconnectUser(userId: number) {
+      for (const [client, meta] of wsClients.entries()) {
+        if (meta.userId === userId) {
+          client.close(4001, 'Account deleted');
+          wsClients.delete(client);
+        }
+      }
+    },
+  });
+
   await ensureDbReady();
 
   if (!isProduction) {
@@ -179,20 +213,7 @@ export class ErrorOverlay extends HTMLElement {}
 
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    const distIndexPath = path.join(distDir, 'index.html');
-    app.use(express.static(distDir, { index: false }));
-    app.get('*', async (_req: Request, res: Response) => {
-      try {
-        const rawHtml = fs.readFileSync(distIndexPath, 'utf8');
-        const branded = await renderBrandedIndexHtml(rawHtml);
-        res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-        res.status(200).send(branded);
-      } catch {
-        res.sendFile(distIndexPath);
-      }
-    });
+    mountProductionStatic(app);
   }
 
   server.listen(PORT, '0.0.0.0', () => {
@@ -200,7 +221,11 @@ export class ErrorOverlay extends HTMLElement {}
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+if (!onVercel) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}
+
+export default app;

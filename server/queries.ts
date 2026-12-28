@@ -1,5 +1,5 @@
 import { dbAll, dbGet, dbInsert, dbRun, parsePermissions, sqlGreatest, sqlRound2 } from './db.ts';
-import { matchesCategory, matchesSearch } from '../src/utils/search.ts';
+import { matchesCategory, matchesSearch } from './search.ts';
 import type {
   BazaarExpense,
   BestSellerRow,

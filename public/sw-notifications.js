@@ -2,7 +2,14 @@
 const DYNAMIC_BADGE_PATH = '/api/system/dynamic-badge.png';
 const DYNAMIC_BADGE_CACHE_NAME = 'cb-dynamic-badge-v1';
 const APP_LOGOS_CACHE_NAME = 'cb-app-logos-v1';
+const LIVE_HTML_CACHE_NAME = 'cb-html-live-v1';
 const recentPushTags = new Map();
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.delete(LIVE_HTML_CACHE_NAME).catch(() => {})
+  );
+});
 
 self.addEventListener('message', (event) => {
   if (!event.data) return;
@@ -46,6 +53,57 @@ self.addEventListener('fetch', (event) => {
           if (cached) return cached;
           return fetch('/notif-badge.png');
         })
+      );
+      return;
+    }
+
+    if (
+      event.request.method === 'GET' &&
+      event.request.mode === 'navigate' &&
+      reqUrl.origin === self.location.origin &&
+      !reqUrl.pathname.startsWith('/api/') &&
+      !reqUrl.pathname.startsWith('/ws') &&
+      reqUrl.pathname !== '/manifest.webmanifest' &&
+      reqUrl.pathname !== '/app-version.json' &&
+      reqUrl.pathname !== '/sw.js' &&
+      reqUrl.pathname !== '/sw-notifications.js'
+    ) {
+      event.respondWith(
+        (async () => {
+          try {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 5000);
+            let fresh;
+            try {
+              fresh = await fetch(reqUrl.toString(), {
+                cache: 'no-store',
+                credentials: 'same-origin',
+                headers: { Accept: 'text/html,application/xhtml+xml' },
+                signal: controller.signal,
+              });
+            } finally {
+              clearTimeout(timer);
+            }
+            if (fresh && fresh.ok && (fresh.headers.get('content-type') || '').includes('text/html')) {
+              const htmlCache = await caches.open(LIVE_HTML_CACHE_NAME);
+              await htmlCache.put('/index.html', fresh.clone()).catch(() => {});
+              return fresh;
+            }
+            if (fresh) return fresh;
+          } catch {
+            // Network unavailable or slow — fall back to cached shell
+          }
+          try {
+            const htmlCache = await caches.open(LIVE_HTML_CACHE_NAME);
+            const liveCached = await htmlCache.match('/index.html');
+            if (liveCached) return liveCached;
+          } catch {
+            // ignore
+          }
+          const precached = (await caches.match('/index.html')) || (await caches.match('/offline.html'));
+          if (precached) return precached;
+          return fetch(reqUrl.toString());
+        })()
       );
     }
   } catch {

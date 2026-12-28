@@ -12,7 +12,7 @@ function resolveAppBuildId(command: 'build' | 'serve'): string {
   }
   const sha = process.env.VERCEL_GIT_COMMIT_SHA || process.env.GITHUB_SHA || '';
   if (sha) {
-    return `${sha.slice(0, 10)}-${Date.now().toString(36)}`;
+    return sha.slice(0, 12);
   }
   return `b-${new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}`;
 }
@@ -41,7 +41,7 @@ export default defineConfig(({command}) => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'prompt',
+        registerType: 'autoUpdate',
         includeAssets: [
           'icon.svg',
           'apple-touch-icon.png',

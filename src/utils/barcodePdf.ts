@@ -2,6 +2,7 @@ import { jsPDF } from 'jspdf';
 import { formatMoney } from '../api.ts';
 import type { ProductAdmin, ProductSeller } from '../types.ts';
 import { getActiveBazaarName } from './branding.ts';
+import { getVisibleProductSku } from './barcode.ts';
 
 export interface EncodedBarcode {
   bars: Array<{ x: number; w: number }>;
@@ -41,7 +42,7 @@ export async function downloadBarcodeLabelsPdf(options: {
 
   const totalPages = Math.ceil(safeCopies / PER_PAGE);
   const categoryText = `${getActiveBazaarName()} · ${product.category || 'عام'}`;
-  const skuText = product.sku || `CB-${String(product.id).padStart(4, '0')}`;
+  const skuText = getVisibleProductSku(product.sku, product.barcode) ?? '';
   const priceText = `أقل سعر: ${formatMoney(product.min_selling_price, 'ج.م')}`;
 
   for (let pageIdx = 0; pageIdx < totalPages; pageIdx += 1) {
@@ -101,10 +102,15 @@ export async function downloadBarcodeLabelsPdf(options: {
       ctx.font = '700 13px "IBM Plex Mono", monospace';
       ctx.fillStyle = '#334155';
       ctx.direction = 'ltr';
-      ctx.textAlign = 'left';
-      ctx.fillText(barcodeValue, x + 12, codeY, CARD_W * 0.56);
-      ctx.textAlign = 'right';
-      ctx.fillText(skuText, x + CARD_W - 12, codeY, CARD_W * 0.38);
+      if (skuText) {
+        ctx.textAlign = 'left';
+        ctx.fillText(barcodeValue, x + 12, codeY, CARD_W * 0.56);
+        ctx.textAlign = 'right';
+        ctx.fillText(skuText, x + CARD_W - 12, codeY, CARD_W * 0.38);
+      } else {
+        ctx.textAlign = 'center';
+        ctx.fillText(barcodeValue, x + CARD_W / 2, codeY, CARD_W - 24);
+      }
 
       // Optional Price
       if (showPrice) {

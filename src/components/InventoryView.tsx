@@ -21,6 +21,7 @@ import { apiFetch, formatDateTime, formatMoney } from '../api.ts';
 import { BarcodePrintModal, BarcodeSvg } from './BarcodeLabel.tsx';
 import { BarcodeScannerModal } from './BarcodeScannerModal.tsx';
 import { SmartNumberInput } from './SmartNumberInput.tsx';
+import { getVisibleProductSku, isCustomProductBarcode } from '../utils/barcode.ts';
 import { matchesCategory, matchesSearch, normalizeExactCode } from '../utils/search.ts';
 import type {
   BestSellersPeriod,
@@ -115,6 +116,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [name, setName] = useState('');
   const [sku, setSku] = useState('');
   const [barcodeInput, setBarcodeInput] = useState('');
+  const [barcodeLocked, setBarcodeLocked] = useState(false);
   const [category, setCategory] = useState('عام');
   const [stockQuantity, setStockQuantity] = useState('');
   const [lowStockAlert, setLowStockAlert] = useState('5');
@@ -300,10 +302,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
   const openAddModal = useCallback(
     (prefillBarcode = '') => {
+      const cleanPrefill = prefillBarcode.trim();
+      const hasCustom = isCustomProductBarcode(cleanPrefill);
       setEditingProduct(null);
       setName('');
-      setSku(nextProductSku);
-      setBarcodeInput(prefillBarcode.trim());
+      setSku(hasCustom ? '' : nextProductSku);
+      setBarcodeInput(cleanPrefill);
+      setBarcodeLocked(hasCustom);
       setCategory(categoryFilter !== 'ALL' ? categoryFilter : 'عام');
       setStockQuantity('0');
       setLowStockAlert('5');
@@ -316,10 +321,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   );
 
   const openEditModal = useCallback((p: ProductAdmin) => {
+    const hasCustom = isCustomProductBarcode(p.barcode);
     setEditingProduct(p);
     setName(p.name);
-    setSku(p.sku ?? `CB-${String(p.id).padStart(4, '0')}`);
+    setSku(hasCustom ? (getVisibleProductSku(p.sku, p.barcode) ?? '') : (p.sku ?? `CB-${String(p.id).padStart(4, '0')}`));
     setBarcodeInput(p.barcode ?? '');
+    setBarcodeLocked(hasCustom);
     setCategory((p.category || 'عام').trim() || 'عام');
     setStockQuantity(String(p.stock_quantity));
     setLowStockAlert(String(p.low_stock_alert));
@@ -334,7 +341,16 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       const clean = rawCode.trim();
       if (!clean) return;
       if (scannerMode === 'form') {
+        const hasCustom = isCustomProductBarcode(clean);
+        const dup = findProductByCode(clean);
+        const isDuplicate = Boolean(dup && (!editingProduct || dup.id !== editingProduct.id));
         setBarcodeInput(clean);
+        if (hasCustom && !isDuplicate) {
+          setBarcodeLocked(true);
+          setSku('');
+        } else {
+          setBarcodeLocked(false);
+        }
         setError(null);
         setScannerMode(null);
         return;
@@ -349,7 +365,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         openAddModal(clean);
       }
     },
-    [scannerMode, findProductByCode, openEditModal, openAddModal]
+    [scannerMode, editingProduct, findProductByCode, openEditModal, openAddModal]
   );
 
   // Global USB/Bluetooth hardware barcode scanner listener for Admin inventory screen
@@ -641,11 +657,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             <span className="break-words">
               {justCreatedIsCustom ? (
                 <>
-                  تمت إضافة <strong>{justCreatedProduct.name}</strong> وحفظ رمز المنتج كما هو:{' '}
+                  تمت إضافة <strong>{justCreatedProduct.name}</strong> بباركوده الأصلي:{' '}
                   <span className="font-mono-num font-bold break-all" dir="ltr">
                     {justCreatedProduct.barcode}
                   </span>{' '}
-                  — جاهز للمسح والبيع مباشرة دون الحاجة لإنشاء باركود جديد.
+                  — مقفول التعديل عليه ولم يتم توليد كود داخلي.
                 </>
               ) : (
                 <>
@@ -831,16 +847,24 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       return (
                       <tr key={p.id} className="hover:bg-[#FAF8F3]">
                         <td className="py-3 px-4 font-mono-num text-slate-500">
-                          <div>{p.sku || '—'}</div>
-                          {p.barcode && (
-                            <div
-                              className="text-[11px] text-slate-400 max-w-[180px] truncate"
-                              dir="ltr"
-                              title={p.barcode}
-                            >
-                              {p.barcode}
-                            </div>
-                          )}
+                          {(() => {
+                            const visibleSku = getVisibleProductSku(p.sku, p.barcode);
+                            return (
+                              <>
+                                {visibleSku && <div>{visibleSku}</div>}
+                                {p.barcode && (
+                                  <div
+                                    className={`${visibleSku ? 'text-[11px] text-slate-400' : 'text-xs text-slate-600 font-semibold'} max-w-[180px] truncate`}
+                                    dir="ltr"
+                                    title={p.barcode}
+                                  >
+                                    {p.barcode}
+                                  </div>
+                                )}
+                                {!visibleSku && !p.barcode && <div>—</div>}
+                              </>
+                            );
+                          })()}
                         </td>
                         <td className="py-3 px-4 font-semibold text-[#132238]">{p.name}</td>
                         <td className="py-3 px-4 text-xs font-semibold text-slate-700">
@@ -917,16 +941,23 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       <div>
                         <div className="font-bold text-[#132238] text-sm">{p.name}</div>
                         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-0.5">
-                          <span className="font-mono-num">{p.sku || '—'}</span>
-                          {p.barcode && (
-                            <span
-                              className="font-mono-num text-[11px] max-w-[160px] truncate"
-                              dir="ltr"
-                              title={p.barcode}
-                            >
-                              {p.barcode}
-                            </span>
-                          )}
+                          {(() => {
+                            const visibleSku = getVisibleProductSku(p.sku, p.barcode);
+                            return (
+                              <>
+                                {visibleSku && <span className="font-mono-num">{visibleSku}</span>}
+                                {p.barcode && (
+                                  <span
+                                    className="font-mono-num text-[11px] max-w-[160px] truncate"
+                                    dir="ltr"
+                                    title={p.barcode}
+                                  >
+                                    {p.barcode}
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
                           <span>·</span>
                           <span className="px-1.5 py-0.5 rounded bg-[#FAF8F3] border border-[#E5E1D8] text-[#132238] font-medium">
                             {p.category || 'عام'}
@@ -1051,7 +1082,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           <span className="font-bold text-sm text-[#132238] truncate">{item.name}</span>
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5">
-                          {item.sku && <span className="font-mono-num">{item.sku}</span>}
+                          {(() => {
+                            const visibleSku = getVisibleProductSku(item.sku, item.barcode);
+                            const label = visibleSku || item.barcode;
+                            return label ? <span className="font-mono-num" dir="ltr">{label}</span> : null;
+                          })()}
                           <span>· {item.category || 'عام'}</span>
                         </div>
                       </div>
@@ -1107,7 +1142,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                             <td className="py-3 px-3">
                               <div className="font-semibold text-[#132238]">{row.name}</div>
                               <div className="text-xs text-slate-500 flex items-center gap-1.5 mt-0.5">
-                                {row.sku && <span className="font-mono-num">{row.sku}</span>}
+                                {(() => {
+                                  const visibleSku = getVisibleProductSku(row.sku, row.barcode);
+                                  const label = visibleSku || row.barcode;
+                                  return label ? <span className="font-mono-num" dir="ltr">{label}</span> : null;
+                                })()}
                                 <span className="px-1.5 py-0.5 rounded bg-[#FAF8F3] border border-[#E5E1D8] text-[11px]">
                                   {row.category || 'عام'}
                                 </span>
@@ -1200,7 +1239,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                           <div>
                             <div className="font-bold text-sm text-[#132238]">{row.name}</div>
                             <div className="text-slate-500 flex items-center gap-1.5 mt-0.5">
-                              {row.sku && <span className="font-mono-num">{row.sku}</span>}
+                              {(() => {
+                                const visibleSku = getVisibleProductSku(row.sku, row.barcode);
+                                const label = visibleSku || row.barcode;
+                                return label ? <span className="font-mono-num" dir="ltr">{label}</span> : null;
+                              })()}
                               <span className="px-1.5 py-0.5 rounded bg-[#FAF8F3] border border-[#E5E1D8] text-[11px]">
                                 {row.category || 'عام'}
                               </span>
@@ -1424,22 +1467,34 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-semibold text-[#132238] mb-1">
-                    باركود أو رمز QR للمنتج (اختياري)
+                    {barcodeLocked
+                      ? 'باركود أو رمز QR المنتج (مقفول — غير قابل للتعديل)'
+                      : 'باركود أو رمز QR للمنتج (اختياري)'}
                   </label>
                   <div className="flex flex-wrap sm:flex-nowrap items-stretch gap-2">
                     <div className="relative flex-1 min-w-0">
+                      {barcodeLocked && (
+                        <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      )}
                       <input
                         type="text"
                         dir="ltr"
+                        readOnly={barcodeLocked}
+                        disabled={barcodeLocked}
                         value={barcodeInput}
                         onChange={(e) => {
+                          if (barcodeLocked) return;
                           setBarcodeInput(e.target.value);
                           setError(null);
                         }}
                         placeholder="امسح الباركود أو رمز QR أو اتركه فارغاً للتوليد التلقائي"
-                        className="w-full pl-9 pr-3 py-2.5 border border-[#D8D3C8] rounded-lg text-base sm:text-sm font-mono-num focus:outline-none focus:border-[#132238]"
+                        className={`w-full pr-3 py-2.5 border border-[#D8D3C8] rounded-lg text-base sm:text-sm font-mono-num focus:outline-none ${
+                          barcodeLocked
+                            ? 'pl-9 bg-slate-100 font-bold text-slate-700 cursor-not-allowed'
+                            : 'pl-9 focus:border-[#132238]'
+                        }`}
                       />
-                      {barcodeInput && (
+                      {!barcodeLocked && barcodeInput && (
                         <button
                           type="button"
                           onClick={() => setBarcodeInput('')}
@@ -1451,17 +1506,21 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         </button>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setScannerMode('form')}
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-[#C89B3C] hover:bg-[#b88d32] text-[#132238] text-xs font-bold rounded-lg cursor-pointer shrink-0"
-                    >
-                      <Camera className="w-4 h-4" />
-                      مسح بالكاميرا
-                    </button>
+                    {!barcodeLocked && (
+                      <button
+                        type="button"
+                        onClick={() => setScannerMode('form')}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-[#C89B3C] hover:bg-[#b88d32] text-[#132238] text-xs font-bold rounded-lg cursor-pointer shrink-0"
+                      >
+                        <Camera className="w-4 h-4" />
+                        مسح بالكاميرا
+                      </button>
+                    )}
                   </div>
                   <p className="text-[11px] text-slate-500 mt-1">
-                    إذا كان المنتج يحمل باركود أو رمز QR مطبوعاً، امسحه هنا ليُحفظ كما هو دون الحاجة لإنشاء باركود جديد. وإذا تركته فارغاً سيولّد النظام باركود تلقائياً.
+                    {barcodeLocked
+                      ? 'تم ربط هذا الصنف بالباركود الأصلي الخاص به وهو مقفول ضد التعديل، ولا يُولَّد له كود داخلي.'
+                      : 'إذا كان المنتج يحمل باركود أو رمز QR مطبوعاً، امسحه هنا ليُحفظ كما هو ويُقفل التعديل عليه دون توليد كود داخلي. وإذا تركته فارغاً سيولّد النظام كوداً وباركود تلقائياً.'}
                   </p>
                   {duplicateBarcodeProduct && (
                     <div className="mt-2 p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 flex flex-wrap items-center justify-between gap-2">
@@ -1512,25 +1571,27 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   </div>
                 )}
 
-                <div>
-                  <label className="block text-xs font-semibold text-[#132238] mb-1">
-                    الكود (إلزامي وتلقائي — غير قابل للتعديل)
-                  </label>
-                  <div className="relative">
-                    <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="text"
-                      required
-                      readOnly
-                      disabled
-                      value={sku}
-                      className="w-full pr-3 pl-9 py-2.5 bg-slate-100 border border-[#D8D3C8] rounded-lg text-base sm:text-sm font-mono-num font-bold text-slate-700 cursor-not-allowed focus:outline-none"
-                    />
+                {!isCustomProductBarcode(barcodeInput) && (
+                  <div>
+                    <label className="block text-xs font-semibold text-[#132238] mb-1">
+                      الكود (إلزامي وتلقائي — غير قابل للتعديل)
+                    </label>
+                    <div className="relative">
+                      <Lock className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        required
+                        readOnly
+                        disabled
+                        value={sku}
+                        className="w-full pr-3 pl-9 py-2.5 bg-slate-100 border border-[#D8D3C8] rounded-lg text-base sm:text-sm font-mono-num font-bold text-slate-700 cursor-not-allowed focus:outline-none"
+                      />
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      كود تلقائي ثابت من النظام لا يمكن تغييره لمنع التكرار أو أي خطأ.
+                    </p>
                   </div>
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    كود تلقائي ثابت من النظام لا يمكن تغييره لمنع التكرار أو أي خطأ.
-                  </p>
-                </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-semibold text-[#132238] mb-1">الكمية المتاحة</label>
@@ -1862,11 +1923,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                                 </td>
                                 <td className="py-3 px-4">
                                   <div className="font-bold text-[#132238]">{row.name}</div>
-                                  {(row.sku || row.barcode) && (
-                                    <div className="text-[11px] text-slate-500 font-mono-num">
-                                      {row.sku} {row.barcode ? `· ${row.barcode}` : ''}
-                                    </div>
-                                  )}
+                                  {(() => {
+                                    const visibleSku = getVisibleProductSku(row.sku, row.barcode);
+                                    if (!visibleSku && !row.barcode) return null;
+                                    return (
+                                      <div className="text-[11px] text-slate-500 font-mono-num" dir="ltr">
+                                        {[visibleSku, row.barcode].filter(Boolean).join(' · ')}
+                                      </div>
+                                    );
+                                  })()}
                                 </td>
                                 <td className="py-3 px-4 text-xs">
                                   <span className="px-2 py-0.5 rounded bg-[#FAF8F3] border border-[#E5E1D8] text-slate-700">

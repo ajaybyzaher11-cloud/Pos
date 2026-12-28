@@ -9,7 +9,8 @@ interface BarcodeScannerModalProps {
   lastMatchText?: string | null;
   lastErrorText?: string | null;
   extraContent?: React.ReactNode;
-  onScanCode: (code: string) => void;
+  singleShot?: boolean;
+  onScanCode: (code: string) => boolean | void;
   onClose: () => void;
 }
 
@@ -20,6 +21,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   lastMatchText,
   lastErrorText,
   extraContent,
+  singleShot = false,
   onScanCode,
   onClose,
 }) => {
@@ -28,6 +30,8 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const runningRef = useRef(false);
   const onScanRef = useRef(onScanCode);
+  const singleShotRef = useRef(singleShot);
+  const didScanRef = useRef(false);
   const lastScanRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
@@ -37,10 +41,16 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
   }, [onScanCode]);
 
   useEffect(() => {
+    singleShotRef.current = singleShot;
+  }, [singleShot]);
+
+  useEffect(() => {
     if (!open) return;
 
     let cancelled = false;
     runningRef.current = false;
+    didScanRef.current = false;
+    lastScanRef.current = { code: '', at: 0 };
     setCameraError(null);
     setStarting(true);
 
@@ -77,6 +87,7 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
       scannerRef.current = instance;
 
       const handleDecoded = (decodedText: string) => {
+        if (didScanRef.current) return;
         const clean = decodedText.trim();
         if (!clean) return;
         const now = Date.now();
@@ -84,7 +95,10 @@ export const BarcodeScannerModal: React.FC<BarcodeScannerModalProps> = ({
           return;
         }
         lastScanRef.current = { code: clean, at: now };
-        onScanRef.current(clean);
+        const result = onScanRef.current(clean);
+        if (singleShotRef.current && result !== false) {
+          didScanRef.current = true;
+        }
       };
 
       const config = {

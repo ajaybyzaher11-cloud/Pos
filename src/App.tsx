@@ -43,6 +43,7 @@ import { PosView } from './components/PosView.tsx';
 import { DesktopDownloadButton } from './components/DesktopDownloadButton.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
+import { getProductDisplayCode } from './utils/barcode.ts';
 import { SuppliersView } from './components/SuppliersView.tsx';
 import {
   DEFAULT_BAZAAR_NAME,
@@ -1997,7 +1998,11 @@ export default function App() {
                         className="w-full text-right px-3.5 py-2.5 hover:bg-[#FAF8F3] flex items-center justify-between gap-2 text-xs cursor-pointer"
                       >
                         <span className="font-semibold text-[#132238] truncate">
-                          صنف: {p.name} {p.sku ? `(${p.sku})` : ''}
+                          صنف: {p.name}{' '}
+                          {(() => {
+                            const code = getProductDisplayCode(p.sku, p.barcode);
+                            return code ? `(${code})` : '';
+                          })()}
                         </span>
                         <span className="font-mono-num text-slate-500 shrink-0">
                           {p.stock_quantity !== null ? `${p.stock_quantity} قطعة` : p.in_stock ? 'متوفر' : 'نفد'}
@@ -2358,7 +2363,11 @@ export default function App() {
                         className="w-full text-right px-3.5 py-2.5 hover:bg-[#FAF8F3] flex items-center justify-between gap-2 text-xs cursor-pointer"
                       >
                         <span className="font-semibold text-[#132238] truncate">
-                          صنف: {p.name} {p.sku ? `(${p.sku})` : ''}
+                          صنف: {p.name}{' '}
+                          {(() => {
+                            const code = getProductDisplayCode(p.sku, p.barcode);
+                            return code ? `(${code})` : '';
+                          })()}
                         </span>
                         <span className="font-mono-num text-slate-500 shrink-0">
                           {p.stock_quantity !== null ? `${p.stock_quantity} قطعة` : p.in_stock ? 'متوفر' : 'نفد'}

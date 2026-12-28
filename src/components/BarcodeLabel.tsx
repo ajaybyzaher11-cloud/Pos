@@ -4,6 +4,7 @@ import { formatMoney } from '../api.ts';
 import { downloadBarcodeLabelsPdf } from '../utils/barcodePdf.ts';
 import { getActiveBazaarName } from '../utils/branding.ts';
 import { executeSmartPrint } from '../utils/printSheet.ts';
+import { getVisibleProductSku } from '../utils/barcode.ts';
 import type { ProductAdmin, ProductSeller } from '../types.ts';
 
 // Standard Code-128 bar/space widths (indices 0..106)
@@ -174,7 +175,8 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({ product, o
     const safeBazaar = escapeHtml(bazaarName);
     const safeName = escapeHtml(product.name);
     const safeCat = escapeHtml(product.category || 'عام');
-    const safeSku = escapeHtml(product.sku || `CB-${String(product.id).padStart(4, '0')}`);
+    const visibleSku = getVisibleProductSku(product.sku, product.barcode);
+    const safeSku = visibleSku ? escapeHtml(visibleSku) : '';
     const safeBarcode = escapeHtml(barcodeValue);
     const priceText = escapeHtml(formatMoney(product.min_selling_price, 'ج.م'));
 
@@ -183,9 +185,9 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({ product, o
         <div class="bazaar"><bdi>${safeBazaar}</bdi> · ${safeCat}</div>
         <div class="title">${safeName}</div>
         <div class="barcode-wrap">${svgMarkup}</div>
-        <div class="code-row">
+        <div class="code-row" style="justify-content:${safeSku ? 'space-between' : 'center'};">
           <span>${safeBarcode}</span>
-          <span>${safeSku}</span>
+          ${safeSku ? `<span>${safeSku}</span>` : ''}
         </div>
         ${showPrice ? `<div class="price">أقل سعر: ${priceText}</div>` : ''}
       </div>`;
@@ -299,10 +301,19 @@ export const BarcodePrintModal: React.FC<BarcodePrintModalProps> = ({ product, o
             <div className="text-sm font-bold text-[#132238]">{product.name}</div>
             <div className="bg-white border border-[#E5E1D8] rounded-lg px-3 py-2 flex flex-col items-center">
               <BarcodeSvg value={barcodeValue} />
-              <div className="w-full flex items-center justify-between text-[11px] font-mono-num font-bold text-slate-700 mt-1">
-                <span>{barcodeValue}</span>
-                <span>{product.sku}</span>
-              </div>
+              {(() => {
+                const visibleSku = getVisibleProductSku(product.sku, product.barcode);
+                return (
+                  <div
+                    className={`w-full flex items-center text-[11px] font-mono-num font-bold text-slate-700 mt-1 ${
+                      visibleSku ? 'justify-between' : 'justify-center'
+                    }`}
+                  >
+                    <span dir="ltr">{barcodeValue}</span>
+                    {visibleSku && <span>{visibleSku}</span>}
+                  </div>
+                );
+              })()}
             </div>
             {showPrice && (
               <div className="text-xs font-bold text-[#132238] font-mono-num pt-0.5">

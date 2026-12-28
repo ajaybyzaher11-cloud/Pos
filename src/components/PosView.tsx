@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Camera, CheckCircle2, FileDown, Minus, Plus, Printer, QrCode, RotateCcw, Search, ShoppingBag, Trash2, X } from 'lucide-react';
+import { AlertCircle, Camera, FileDown, Minus, Plus, Printer, RotateCcw, Search, ShoppingBag, Trash2, X } from 'lucide-react';
 import { apiFetch, formatMoney } from '../api.ts';
 import { downloadSalesInvoicePdf, printSalesInvoice } from '../utils/invoicePrint.ts';
 import { BarcodeScannerModal } from './BarcodeScannerModal.tsx';
 import { SmartNumberInput } from './SmartNumberInput.tsx';
+import { getVisibleProductSku } from '../utils/barcode.ts';
 import { matchesCategory, matchesSearch, normalizeExactCode } from '../utils/search.ts';
 import type { Invoice, ProductAdmin, ProductSeller, PublicUser } from '../types.ts';
 
@@ -22,15 +23,6 @@ interface CartItem {
   quantity: number;
   quantityText: string;
   unitSellPrice: string;
-}
-
-interface LastScannedInfo {
-  product: ProductAdmin | ProductSeller;
-  addedToCart: boolean;
-  qtyInCart: number;
-  outOfStock: boolean;
-  blockedByPermission: boolean;
-  hitStockLimit: boolean;
 }
 
 function normalizePosDigits(raw: string): string {
@@ -80,9 +72,7 @@ export const PosView: React.FC<PosViewProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
-  const [scanMatchText, setScanMatchText] = useState<string | null>(null);
   const [scanErrorText, setScanErrorText] = useState<string | null>(null);
-  const [lastScannedInfo, setLastScannedInfo] = useState<LastScannedInfo | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [currencyChoice, setCurrencyChoice] = useState<string>('جنيه مصري');
   const [customCurrencyName, setCustomCurrencyName] = useState('');
@@ -189,9 +179,9 @@ export const PosView: React.FC<PosViewProps> = ({
   );
 
   const handleScannedCode = useCallback(
-    (rawCode: string) => {
+    (rawCode: string, fromCamera = false): boolean => {
       const clean = normalizeExactCode(rawCode);
-      if (!clean) return;
+      if (!clean) return false;
 
       const matched = products.find(
         (p) =>
@@ -202,11 +192,9 @@ export const PosView: React.FC<PosViewProps> = ({
       if (!matched) {
         playScanBeep(false);
         const msg = `لم يتم العثور على صنف بالباركود أو رمز QR: ${rawCode}`;
-        setLastScannedInfo(null);
-        setScanMatchText(null);
-        setScanErrorText(msg);
+        if (fromCamera) setScanErrorText(msg);
         setFeedback({ type: 'error', text: msg });
-        return;
+        return false;
       }
 
       const prevCartItem = cart.find((c) => c.product.id === matched.id);
@@ -216,71 +204,36 @@ export const PosView: React.FC<PosViewProps> = ({
       if (!canSell) {
         playScanBeep(false);
         const msg = 'ليس لديك صلاحية تنفيذ عمليات البيع';
-        setLastScannedInfo({
-          product: matched,
-          addedToCart: false,
-          qtyInCart: prevQty,
-          outOfStock,
-          blockedByPermission: true,
-          hitStockLimit: false,
-        });
-        setScanMatchText(null);
-        setScanErrorText(msg);
+        if (fromCamera) setScanErrorText(msg);
         setFeedback({ type: 'error', text: msg });
-        return;
+        return false;
       }
 
       if (outOfStock) {
         playScanBeep(false);
         const msg = `الصنف "${matched.name}" نفد من المخزون`;
-        setLastScannedInfo({
-          product: matched,
-          addedToCart: false,
-          qtyInCart: prevQty,
-          outOfStock: true,
-          blockedByPermission: false,
-          hitStockLimit: false,
-        });
-        setScanMatchText(null);
-        setScanErrorText(msg);
+        if (fromCamera) setScanErrorText(msg);
         setFeedback({ type: 'error', text: msg });
-        return;
+        return false;
       }
 
       if (matched.stock_quantity !== null && prevQty >= matched.stock_quantity) {
         playScanBeep(false);
         const msg = `وصلت للحد الأقصى المتاح في المخزون من "${matched.name}" (${matched.stock_quantity} قطعة)`;
-        setLastScannedInfo({
-          product: matched,
-          addedToCart: false,
-          qtyInCart: prevQty,
-          outOfStock: false,
-          blockedByPermission: false,
-          hitStockLimit: true,
-        });
-        setScanMatchText(null);
-        setScanErrorText(msg);
+        if (fromCamera) setScanErrorText(msg);
         setFeedback({ type: 'error', text: msg });
-        return;
+        return false;
       }
 
-      addToCart(matched, false);
+      addToCart(matched, true);
       playScanBeep(true);
-      const nextQty = prevQty + 1;
-      setLastScannedInfo({
-        product: matched,
-        addedToCart: true,
-        qtyInCart: nextQty,
-        outOfStock: false,
-        blockedByPermission: false,
-        hitStockLimit: false,
-      });
-      const okMsg = `تمت إضافة "${matched.name}" للسلة${currencyChoice === 'جنيه مصري' && matched.min_selling_price > 0 ? ` (${formatMoney(matched.min_selling_price, 'ج.م')})` : ''}`;
       setScanErrorText(null);
-      setScanMatchText(okMsg);
-      setFeedback({ type: 'success', text: okMsg });
+      if (fromCamera) {
+        setScannerOpen(false);
+      }
+      return true;
     },
-    [products, cart, canSell, addToCart, currencyChoice]
+    [products, cart, canSell, addToCart]
   );
 
   // Global USB/Bluetooth hardware barcode scanner listener (keyboard-wedge fast input)
@@ -457,7 +410,6 @@ export const PosView: React.FC<PosViewProps> = ({
       });
       setCart([]);
       setActiveProductId(null);
-      setLastScannedInfo(null);
       setLastSavedInvoice(res.invoice ?? null);
       setFeedback({
         type: 'success',
@@ -475,97 +427,6 @@ export const PosView: React.FC<PosViewProps> = ({
 
   const scrollToCart = () => {
     document.getElementById('pos-cart')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
-
-  const renderScannedProductCard = (insideModal: boolean) => {
-    if (!lastScannedInfo) return null;
-    const p = lastScannedInfo.product;
-    const liveCartQty = cart.find((c) => c.product.id === p.id)?.quantity ?? lastScannedInfo.qtyInCart;
-    const codeLabel = p.barcode || p.sku || '';
-    const isWarning = lastScannedInfo.outOfStock || lastScannedInfo.blockedByPermission || lastScannedInfo.hitStockLimit;
-    return (
-      <div
-        className={`rounded-xl border p-3.5 space-y-2.5 ${
-          isWarning ? 'bg-amber-50 border-amber-300' : 'bg-[#FAF8F3] border-[#C89B3C]'
-        }`}
-      >
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0 space-y-0.5">
-            <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#9A7222]">
-              <QrCode className="w-3.5 h-3.5 shrink-0" />
-              <span>بيانات الصنف الممسوح</span>
-            </div>
-            <div className="text-sm font-bold text-[#132238] leading-snug break-words">{p.name}</div>
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
-              <span className="px-1.5 py-0.5 rounded bg-white border border-[#E5E1D8]">
-                {p.category || 'عام'}
-              </span>
-              {codeLabel && (
-                <span className="font-mono-num text-slate-500 max-w-[200px] truncate" dir="ltr" title={codeLabel}>
-                  {codeLabel}
-                </span>
-              )}
-            </div>
-          </div>
-          {!insideModal && (
-            <button
-              type="button"
-              onClick={() => setLastScannedInfo(null)}
-              className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer shrink-0"
-              aria-label="إغلاق"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 border-t border-[#E5E1D8] text-xs">
-          <div>
-            <div className="text-[11px] text-slate-500">المتاح بالمخزون</div>
-            <div
-              className={`font-bold font-mono-num ${
-                lastScannedInfo.outOfStock ? 'text-red-700' : 'text-emerald-700'
-              }`}
-            >
-              {lastScannedInfo.outOfStock
-                ? 'نفد من المخزون'
-                : p.stock_quantity !== null
-                  ? `${p.stock_quantity} قطعة`
-                  : 'متوفر للبيع'}
-            </div>
-          </div>
-          <div>
-            <div className="text-[11px] text-slate-500">الحد الأدنى للبيع</div>
-            <div className="font-bold font-mono-num text-[#132238]">
-              {formatMoney(p.min_selling_price, 'ج.م')}
-            </div>
-          </div>
-          <div className="col-span-2 sm:col-span-1">
-            <div className="text-[11px] text-slate-500">الكمية في السلة</div>
-            <div className="font-bold font-mono-num text-[#132238] inline-flex items-center gap-1">
-              {lastScannedInfo.addedToCart && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />}
-              <span>{liveCartQty} قطعة</span>
-            </div>
-          </div>
-        </div>
-
-        {liveCartQty > 0 && (
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => {
-                if (insideModal) setScannerOpen(false);
-                scrollToCart();
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#132238] hover:bg-[#1C3150] text-white text-xs font-bold rounded-lg cursor-pointer"
-            >
-              <ShoppingBag className="w-3.5 h-3.5 text-[#E5BD67]" />
-              عرض السلة / إتمام البيع
-            </button>
-          </div>
-        )}
-      </div>
-    );
   };
 
   return (
@@ -760,9 +621,7 @@ export const PosView: React.FC<PosViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setScanMatchText(null);
                   setScanErrorText(null);
-                  setLastScannedInfo(null);
                   setScannerOpen(true);
                 }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#C89B3C] hover:bg-[#b88d32] text-[#132238] text-xs font-bold rounded-lg cursor-pointer shrink-0"
@@ -772,8 +631,6 @@ export const PosView: React.FC<PosViewProps> = ({
               </button>
             </div>
           </div>
-
-          {!scannerOpen && lastScannedInfo && renderScannedProductCard(false)}
 
           {filteredProducts.length === 0 ? (
             <div className="py-12 text-center text-sm text-slate-500">
@@ -805,7 +662,16 @@ export const PosView: React.FC<PosViewProps> = ({
                     <div>
                       <div className="flex items-start justify-between gap-2">
                         <h3 className="text-sm font-bold text-[#132238] leading-snug">{p.name}</h3>
-                        {p.sku && <span className="text-xs text-slate-500 font-mono-num shrink-0">{p.sku}</span>}
+                        {(() => {
+                          const visibleSku = getVisibleProductSku(p.sku, p.barcode);
+                          return visibleSku ? (
+                            <span className="text-xs text-slate-500 font-mono-num shrink-0">{visibleSku}</span>
+                          ) : p.barcode ? (
+                            <span className="text-[11px] text-slate-400 font-mono-num shrink-0 max-w-[110px] truncate" dir="ltr" title={p.barcode}>
+                              {p.barcode}
+                            </span>
+                          ) : null;
+                        })()}
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-1.5 mt-2">
                         <span className="text-[11px] px-1.5 py-0.5 rounded bg-white border border-[#E5E1D8] text-slate-600">
@@ -1105,13 +971,15 @@ export const PosView: React.FC<PosViewProps> = ({
 
       <BarcodeScannerModal
         open={scannerOpen}
+        singleShot={true}
         title="ماسح الباركود ورمز QR للبيع"
-        description="وجّه الكاميرا نحو الباركود أو رمز QR على المنتج لعرض بياناته وإضافته للسلة فوراً."
-        lastMatchText={scanMatchText}
+        description="وجّه الكاميرا نحو الباركود أو رمز QR على المنتج لإضافته مباشرة إلى السلة."
         lastErrorText={scanErrorText}
-        extraContent={renderScannedProductCard(true)}
-        onScanCode={handleScannedCode}
-        onClose={() => setScannerOpen(false)}
+        onScanCode={(code) => handleScannedCode(code, true)}
+        onClose={() => {
+          setScanErrorText(null);
+          setScannerOpen(false);
+        }}
       />
     </div>
   );

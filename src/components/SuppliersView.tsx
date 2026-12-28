@@ -16,6 +16,7 @@ import {
 import { apiFetch, formatMoney } from '../api.ts';
 import { printSupplierOrderInvoice, printSupplierStatement } from '../utils/supplierPrint.ts';
 import { SmartNumberInput } from './SmartNumberInput.tsx';
+import { getProductDisplayCode } from '../utils/barcode.ts';
 import { matchesSearch } from '../utils/search.ts';
 import type {
   CategoryItem,
@@ -994,11 +995,14 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({
                   className="w-full px-3 py-2.5 border border-[#D8D3C8] rounded-lg text-sm bg-white focus:outline-none focus:border-[#132238]"
                 >
                   <option value="">صنف جديد / غير مربوط بصنف حالي</option>
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.sku})
-                    </option>
-                  ))}
+                  {products.map((p) => {
+                    const code = getProductDisplayCode(p.sku, p.barcode);
+                    return (
+                      <option key={p.id} value={p.id}>
+                        {p.name}{code ? ` (${code})` : ''}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 
